@@ -1,0 +1,218 @@
+"""The game simulation: advances the world one fixed tick at a time.
+
+It never reads the clock, does no I/O and uses no randomness of its own, so the same
+commands always give the same result. That makes it easy to test and to run on the server.
+"""
+
+from moba_shared import combat
+from moba_shared.commands import AttackCommand, CastCommand, Command, MoveCommand, StopCommand
+from moba_shared.constants import TICK_DT
+from moba_shared.effects import Effect, Visual
+from moba_shared.game_data import GameData, HeroDef, StructureDef
+from moba_shared.geometry import Vec2
+from moba_shared.map_data import MapData
+from moba_shared.pathfinding import find_path
+from moba_shared.units import AbilitySlot, EventKind, LiveProjectile, Pool, Unit, VisualEvent
+
+EVENT_LIFETIME_TICKS = 30
+"""Visual events are kept this long so every client gets them, even after packet loss."""
+
+
+class Simulation:
+    def __init__(
+        self, map_data: MapData, data: GameData | None = None, dt: float = TICK_DT
+    ) -> None:
+        self.map = map_data
+        self.data = data
+        self.dt = dt
+        self.tick = 0
+        self.units: dict[int, Unit] = {}
+        self.projectiles: dict[int, LiveProjectile] = {}
+        self.events: list[VisualEvent] = []
+        self.deaths: list[tuple[int, int]] = []
+        """(unit, killer) pairs from the last step."""
+        self._pending: list[Command] = []
+        self._scheduled: list[tuple[float, int, tuple[Effect, ...], combat.CastContext]] = []
+        self._next_id = 1
+
+    @property
+    def time(self) -> float:
+        """Simulated seconds since the start."""
+        return self.tick * self.dt
+
+    def new_id(self) -> int:
+        self._next_id += 1
+        return self._next_id - 1
+
+    # --- world setup ----------------------------------------------------------------------
+
+    def spawn_unit(self, team: int, pos: Vec2, radius: float = 0.4, speed: float = 4.0) -> Unit:
+        if not self.map.grid.circle_clear(pos, radius):
+            raise ValueError(f"cannot spawn a unit inside terrain at ({pos.x}, {pos.y})")
+        unit = Unit(self.new_id(), team, pos, radius=radius, speed=speed)
+        self.units[unit.id] = unit
+        return unit
+
+    def spawn_hero(self, hero: HeroDef, team: int, pos: Vec2) -> Unit:
+        unit = self.spawn_unit(team, pos, radius=hero.radius, speed=hero.move_speed)
+        unit.hero = hero.id
+        unit.max_health = unit.health = hero.health
+        unit.health_regen = hero.health_regen
+        unit.attack = hero.attack
+        unit.pools = [Pool(p.resource, p.start, p.max, p.regen, p.start) for p in hero.pools]
+        unit.slots = [AbilitySlot(a) for a in hero.abilities]
+        return unit
+
+    def spawn_structure(self, structure: StructureDef, team: int, pos: Vec2) -> Unit:
+        """A unit that never moves; it stands on obstacle cells, so no clearance check."""
+        unit = Unit(self.new_id(), team, pos, radius=structure.radius, speed=0.0)
+        unit.structure = structure.id
+        unit.max_health = unit.health = structure.health
+        unit.attack = structure.attack
+        self.units[unit.id] = unit
+        return unit
+
+    def respawn(self, unit_id: int, pos: Vec2) -> None:
+        unit = self.units[unit_id]
+        unit.dead = False
+        unit.pos = pos
+        unit.health = unit.max_health
+        unit.damaged_by.clear()
+        unit.path.clear()
+        for pool in unit.pools:
+            pool.value = pool.start
+
+    def remove_unit(self, unit_id: int) -> None:
+        self.units.pop(unit_id, None)
+
+    # --- used by combat -------------------------------------------------------------------
+
+    def living(self, unit_id: int | None) -> Unit | None:
+        unit = self.units.get(unit_id) if unit_id is not None else None
+        return unit if unit is not None and not unit.dead else None
+
+    def path_for(self, unit: Unit, goal: Vec2) -> list[Vec2]:
+        return find_path(self.map.grid, unit.pos, goal, unit.radius)
+
+    def add_projectile(self, projectile: LiveProjectile) -> None:
+        self.projectiles[projectile.id] = projectile
+
+    def schedule(self, at: float, effects: tuple[Effect, ...], ctx: combat.CastContext) -> None:
+        self._scheduled.append((at, self.new_id(), effects, ctx))
+
+    def emit(
+        self,
+        kind: EventKind,
+        visual: Visual,
+        pos: Vec2,
+        radius: float,
+        direction: float,
+        angle: float,
+        duration: float,
+    ) -> None:
+        event = VisualEvent(
+            self.new_id(), self.tick, kind, visual, pos, radius, direction, angle, duration
+        )
+        self.events.append(event)
+
+    # --- stepping -------------------------------------------------------------------------
+
+    def submit(self, command: Command) -> None:
+        """Queue a command; it takes effect at the start of the next step."""
+        self._pending.append(command)
+
+    def step(self) -> None:
+        self.deaths.clear()
+        for command in self._pending:
+            self._apply(command)
+        self._pending.clear()
+
+        for unit in list(self.units.values()):
+            if not unit.dead:
+                combat.update_statuses(self, unit)
+
+        due = [s for s in self._scheduled if s[0] <= self.time]
+        self._scheduled = [s for s in self._scheduled if s[0] > self.time]
+        for _, _, effects, ctx in sorted(due, key=lambda s: (s[0], s[1])):
+            combat.run_effects(self, effects, ctx)
+
+        for unit in list(self.units.values()):
+            if unit.dead:
+                continue
+            if combat.update_dash(self, unit):
+                continue
+            if unit.stunned(self.time):
+                continue  # keeps its orders and carries on once the stun ends
+            if unit.structure is not None:
+                self._pick_structure_target(unit)
+            combat.update_attack(self, unit)
+            if unit.windup_until is None:
+                self._move(unit)
+
+        for projectile in list(self.projectiles.values()):
+            if not combat.update_projectile(self, projectile):
+                del self.projectiles[projectile.id]
+
+        self.tick += 1
+        self.events = [e for e in self.events if e.tick > self.tick - EVENT_LIFETIME_TICKS]
+
+    def _apply(self, command: Command) -> None:
+        unit = self.living(command.unit_id)
+        if unit is None:
+            return  # the unit may have died since the command was sent
+        match command:
+            case MoveCommand(target=target):
+                unit.attack_target = None
+                unit.windup_until = None
+                unit.move_goal = target
+                if unit.dash_to is None:
+                    unit.path = self.path_for(unit, target)
+            case StopCommand():
+                unit.path.clear()
+                unit.move_goal = None
+                unit.attack_target = None
+                unit.windup_until = None
+            case AttackCommand(target_id=target_id):
+                if target_id != unit.id:
+                    unit.attack_target = target_id
+                    unit.move_goal = None
+            case CastCommand(slot=slot, target=target):
+                combat.cast(self, unit, slot, target)
+
+    def _pick_structure_target(self, unit: Unit) -> None:
+        """Turrets keep shooting their target while it stays in range, else the nearest enemy."""
+        if unit.attack is None:
+            return
+        reach = unit.attack.range
+
+        def in_range(other: Unit) -> bool:
+            return unit.pos.distance_to(other.pos) <= reach + other.radius
+
+        current = self.living(unit.attack_target)
+        if current is not None and in_range(current):
+            return
+        enemies = [
+            u for u in self.units.values()
+            if not u.dead and u.team != unit.team and u.structure is None and in_range(u)
+        ]  # fmt: skip
+        nearest = min(enemies, key=lambda u: (unit.pos.distance_to(u.pos), u.id), default=None)
+        unit.attack_target = nearest.id if nearest else None
+        unit.windup_until = None  # a new target (or none): start the next shot afresh
+
+    def _move(self, unit: Unit) -> None:
+        budget = unit.current_speed() * self.dt
+        while budget > 0 and unit.path:
+            target = unit.path[0]
+            to_target = target - unit.pos
+            distance = to_target.length()
+            if distance > 0:
+                unit.facing = to_target.angle()
+            if distance <= budget:
+                unit.pos = target
+                unit.path.pop(0)
+                budget -= distance
+            else:
+                unit.pos = unit.pos + to_target * (budget / distance)
+                budget = 0
+        if not unit.path and unit.attack_target is None:
+            unit.move_goal = None

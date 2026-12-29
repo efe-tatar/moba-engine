@@ -1,0 +1,19 @@
+# W: a short cone of fire breath in front of Yusuf.
+name = "Scorch"
+description = "Breathes a short cone of fire in front of Yusuf."
+cooldown = 8
+cost = { mana = 60 }
+targeting = "direction"
+range = 3.5
+
+[[effects]]
+type = "area"
+shape = "cone"
+at = "caster"
+radius = 3.5
+angle = 70              # degrees
+visual = "flame"
+
+  [[effects.effects]]
+  type = "damage"
+  amount = 90

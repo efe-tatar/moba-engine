@@ -1,0 +1,14 @@
+# Guards a lane: shoots the nearest enemy hero in range, and keeps on it while it stays.
+name = "Turret"
+
+[stats]
+health = 2400
+radius = 0.95           # stands on a 2x2 block of obstacle cells
+
+[attack]
+range = 6.5
+damage = 150
+interval = 1.25
+windup = 0.15
+projectile_speed = 16
+visual = "turret_bolt"

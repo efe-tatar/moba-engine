@@ -1,0 +1,26 @@
+# Ability icon: A cone of fire breath.
+# 16x16 pixels; "." is transparent.
+pixels = """
+................
+..............o.
+...........ooyo.
+.........ooyyyo.
+.......ooyyWyy..
+.....ooyyWWWy...
+...ddooyWWWyyo..
+.dddddoyWWWWyyo.
+...ddooyWWWyyo..
+.....ooyyWWWy...
+.......ooyyWyy..
+.........ooyyyo.
+...........ooyo.
+..............o.
+................
+................
+"""
+
+[palette]
+W = "#fff6c0"
+y = "#ffd040"
+o = "#ff8a1c"
+d = "#8a3a22"

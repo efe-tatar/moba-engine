@@ -1,0 +1,18 @@
+# E: the next punch (within 5 seconds) hits harder and stuns.
+name = "Power Punch"
+description = "The next punch within 5 seconds hits harder and stuns."
+cooldown = 9
+cost = { mana = 30 }
+targeting = "self"
+
+[[effects]]
+type = "empower_attack"
+duration = 5
+
+  [[effects.effects]]
+  type = "damage"
+  amount = 60
+
+  [[effects.effects]]
+  type = "stun"
+  duration = 1
