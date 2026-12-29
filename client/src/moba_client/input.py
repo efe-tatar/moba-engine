@@ -22,6 +22,9 @@ class Action(Enum):
     QUIT = auto()
 
 
+ABILITY_ACTIONS = (Action.ABILITY_1, Action.ABILITY_2, Action.ABILITY_3, Action.ABILITY_4)
+"""In slot order."""
+
 DEFAULT_BINDINGS: dict[Action, int] = {
     Action.ABILITY_1: glfw.KEY_Q,
     Action.ABILITY_2: glfw.KEY_W,

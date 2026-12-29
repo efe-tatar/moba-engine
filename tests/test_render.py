@@ -6,10 +6,10 @@ import pytest
 from helpers import make_map
 from pyglm import glm
 
-from moba_client.interpolation import UnitView
+from moba_client.interpolation import ProjectileView, UnitView
 from moba_client.render.camera import Camera
-from moba_client.render.hero_model import PARTS, WalkAnimator, pose
-from moba_client.render.renderer import Decal, Renderer
+from moba_client.render.hero_model import DRAKE, HUMANOID, WalkAnimator, model_for, pose
+from moba_client.render.renderer import Decal, Rect, Renderer
 from moba_client.render.textures import ATLAS_TILES, TILE, build_atlas
 from moba_client.render.voxels import AO_LEVELS, ISLAND_DEPTH, VERTEX_FLOATS, build_terrain
 from moba_shared.geometry import Vec2
@@ -76,13 +76,31 @@ def test_zoom_stays_in_range() -> None:
 
 
 def test_hero_faces_its_walking_direction() -> None:
-    for facing in (0.0, math.pi / 2, -2.0):
-        head = pose(0.0, 0.0, facing, 0.0)
-        # Unit cube's +x face centre, in world space: the front of the body.
-        front = head[2] * glm.vec4(0.5, 0.0, 0.0, 1.0)
-        direction = Vec2(front.x, front.z)
-        assert direction.angle() == pytest.approx(facing, abs=1e-5)
-    assert len(pose(0, 0, 0, 0)) == len(PARTS)
+    for parts, body in ((HUMANOID, 2), (DRAKE, 4)):
+        for facing in (0.0, math.pi / 2, -2.0):
+            matrices = pose(parts, 0.0, 0.0, facing, 0.0)
+            # Unit cube's +x face centre, in world space: the front of the body.
+            front: glm.vec4 = matrices[body] * glm.vec4(0.5, 0.0, 0.0, 1.0)
+            direction = Vec2(front.x, front.z)
+            assert direction.angle() == pytest.approx(facing, abs=1e-5)
+        assert len(pose(parts, 0, 0, 0, 0)) == len(parts)
+
+
+def test_heroes_get_their_own_model() -> None:
+    assert model_for("yusuf") is DRAKE
+    assert model_for("someone_new") is HUMANOID
+    assert model_for(None) is HUMANOID
+
+
+def test_to_screen_is_the_inverse_of_ground_point() -> None:
+    camera = Camera()
+    camera.target = Vec2(5.0, 5.0)
+    screen = camera.to_screen(Vec2(6.0, 4.0), 0.0, 1280, 720)
+    assert screen is not None
+    ground = camera.ground_point(screen[0] / 640 - 1, 1 - screen[1] / 360)
+    assert ground is not None
+    assert ground.x == pytest.approx(6.0, abs=1e-3)
+    assert ground.y == pytest.approx(4.0, abs=1e-3)
 
 
 def test_walk_swing_only_while_moving() -> None:
@@ -112,7 +130,15 @@ def test_renderer_draws_a_frame() -> None:
         camera = Camera()
         camera.target = Vec2(1.5, 1.5)
         unit = UnitView(1, 0, Vec2(0.5, 0.5), 0.0)
-        renderer.draw(camera, [unit], [Decal(0.5, 0.5, 0.5, (1, 1, 1), 1.0)], 1 / 60)
+        renderer.hero_ids = ("yusuf",)
+        units = [unit, UnitView(2, 1, Vec2(2.5, 2.5), 1.0, hero=1)]
+        projectiles = [ProjectileView(3, 1, Vec2(1.5, 1.5))]
+        decals = [
+            Decal(0.5, 0.5, 0.5, (1, 1, 1), 1.0),
+            Decal(1.5, 1.5, 2.0, (1, 0.5, 0), 0.6, 0.1, 0.6, 0.3, 0.6),
+        ]
+        renderer.draw(camera, units, projectiles, decals, 1 / 60)
+        renderer.draw_ui([Rect(10, 10, 50, 8, (1, 0, 0, 1))], 64, 64)
         assert renderer.ctx.error == "GL_NO_ERROR"
     finally:
         glfw.terminate()

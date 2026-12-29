@@ -19,7 +19,7 @@ from moba_shared.protocol import (
 
 
 def snap(tick: int, x: float, facing: float = 0.0, last_seq: int = 0) -> Snapshot:
-    return Snapshot(tick, last_seq, (UnitState(1, 0, Vec2(x, 0), facing),))
+    return Snapshot(tick, last_seq, (UnitState(1, 0, 1, 0, Vec2(x, 0), facing, 100, 100),))
 
 
 # --- Interpolation ------------------------------------------------------------------------

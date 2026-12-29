@@ -4,55 +4,165 @@ It never reads the clock, does no I/O and uses no randomness of its own, so the 
 commands always give the same result. That makes it easy to test and to run on the server.
 """
 
-from moba_shared.commands import Command, MoveCommand, StopCommand
+from moba_shared import combat
+from moba_shared.commands import AttackCommand, CastCommand, Command, MoveCommand, StopCommand
 from moba_shared.constants import TICK_DT
+from moba_shared.effects import Effect, Visual
+from moba_shared.game_data import GameData, HeroDef
 from moba_shared.geometry import Vec2
 from moba_shared.map_data import MapData
 from moba_shared.pathfinding import find_path
-from moba_shared.units import Unit
+from moba_shared.units import AbilitySlot, EventKind, LiveProjectile, Pool, Unit, VisualEvent
+
+EVENT_LIFETIME_TICKS = 30
+"""Visual events are kept this long so every client gets them, even after packet loss."""
 
 
 class Simulation:
-    def __init__(self, map_data: MapData, dt: float = TICK_DT) -> None:
+    def __init__(
+        self, map_data: MapData, data: GameData | None = None, dt: float = TICK_DT
+    ) -> None:
         self.map = map_data
+        self.data = data
         self.dt = dt
         self.tick = 0
         self.units: dict[int, Unit] = {}
+        self.projectiles: dict[int, LiveProjectile] = {}
+        self.events: list[VisualEvent] = []
+        self.deaths: list[tuple[int, int]] = []
+        """(unit, killer) pairs from the last step."""
         self._pending: list[Command] = []
+        self._scheduled: list[tuple[float, int, tuple[Effect, ...], combat.CastContext]] = []
         self._next_id = 1
+
+    @property
+    def time(self) -> float:
+        """Simulated seconds since the start."""
+        return self.tick * self.dt
+
+    def new_id(self) -> int:
+        self._next_id += 1
+        return self._next_id - 1
+
+    # --- world setup ----------------------------------------------------------------------
 
     def spawn_unit(self, team: int, pos: Vec2, radius: float = 0.4, speed: float = 4.0) -> Unit:
         if not self.map.grid.circle_clear(pos, radius):
             raise ValueError(f"cannot spawn a unit inside terrain at ({pos.x}, {pos.y})")
-        unit = Unit(self._next_id, team, pos, radius=radius, speed=speed)
+        unit = Unit(self.new_id(), team, pos, radius=radius, speed=speed)
         self.units[unit.id] = unit
-        self._next_id += 1
         return unit
+
+    def spawn_hero(self, hero: HeroDef, team: int, pos: Vec2) -> Unit:
+        unit = self.spawn_unit(team, pos, radius=hero.radius, speed=hero.move_speed)
+        unit.hero = hero.id
+        unit.max_health = unit.health = hero.health
+        unit.health_regen = hero.health_regen
+        unit.attack = hero.attack
+        unit.pools = [Pool(p.resource, p.start, p.max, p.regen, p.start) for p in hero.pools]
+        unit.slots = [AbilitySlot(a) for a in hero.abilities]
+        return unit
+
+    def respawn(self, unit_id: int, pos: Vec2) -> None:
+        unit = self.units[unit_id]
+        unit.dead = False
+        unit.pos = pos
+        unit.health = unit.max_health
+        for pool in unit.pools:
+            pool.value = pool.start
 
     def remove_unit(self, unit_id: int) -> None:
         self.units.pop(unit_id, None)
+
+    # --- used by combat -------------------------------------------------------------------
+
+    def living(self, unit_id: int | None) -> Unit | None:
+        unit = self.units.get(unit_id) if unit_id is not None else None
+        return unit if unit is not None and not unit.dead else None
+
+    def path_for(self, unit: Unit, goal: Vec2) -> list[Vec2]:
+        return find_path(self.map.grid, unit.pos, goal, unit.radius)
+
+    def add_projectile(self, projectile: LiveProjectile) -> None:
+        self.projectiles[projectile.id] = projectile
+
+    def schedule(self, at: float, effects: tuple[Effect, ...], ctx: combat.CastContext) -> None:
+        self._scheduled.append((at, self.new_id(), effects, ctx))
+
+    def emit(
+        self,
+        kind: EventKind,
+        visual: Visual,
+        pos: Vec2,
+        radius: float,
+        direction: float,
+        angle: float,
+        duration: float,
+    ) -> None:
+        event = VisualEvent(
+            self.new_id(), self.tick, kind, visual, pos, radius, direction, angle, duration
+        )
+        self.events.append(event)
+
+    # --- stepping -------------------------------------------------------------------------
 
     def submit(self, command: Command) -> None:
         """Queue a command; it takes effect at the start of the next step."""
         self._pending.append(command)
 
     def step(self) -> None:
+        self.deaths.clear()
         for command in self._pending:
             self._apply(command)
         self._pending.clear()
-        for unit in self.units.values():
-            self._move(unit)
+
+        for unit in list(self.units.values()):
+            if not unit.dead:
+                combat.update_statuses(self, unit)
+
+        due = [s for s in self._scheduled if s[0] <= self.time]
+        self._scheduled = [s for s in self._scheduled if s[0] > self.time]
+        for _, _, effects, ctx in sorted(due, key=lambda s: (s[0], s[1])):
+            combat.run_effects(self, effects, ctx)
+
+        for unit in list(self.units.values()):
+            if unit.dead:
+                continue
+            if combat.update_dash(self, unit):
+                continue
+            combat.update_attack(self, unit)
+            if unit.windup_until is None:
+                self._move(unit)
+
+        for projectile in list(self.projectiles.values()):
+            if not combat.update_projectile(self, projectile):
+                del self.projectiles[projectile.id]
+
         self.tick += 1
+        self.events = [e for e in self.events if e.tick > self.tick - EVENT_LIFETIME_TICKS]
 
     def _apply(self, command: Command) -> None:
-        unit = self.units.get(command.unit_id)
+        unit = self.living(command.unit_id)
         if unit is None:
             return  # the unit may have died since the command was sent
         match command:
             case MoveCommand(target=target):
-                unit.path = find_path(self.map.grid, unit.pos, target, unit.radius)
+                unit.attack_target = None
+                unit.windup_until = None
+                unit.move_goal = target
+                if unit.dash_to is None:
+                    unit.path = self.path_for(unit, target)
             case StopCommand():
                 unit.path.clear()
+                unit.move_goal = None
+                unit.attack_target = None
+                unit.windup_until = None
+            case AttackCommand(target_id=target_id):
+                if target_id != unit.id:
+                    unit.attack_target = target_id
+                    unit.move_goal = None
+            case CastCommand(slot=slot, target=target):
+                combat.cast(self, unit, slot, target)
 
     def _move(self, unit: Unit) -> None:
         budget = unit.speed * self.dt
@@ -69,3 +179,5 @@ class Simulation:
             else:
                 unit.pos = unit.pos + to_target * (budget / distance)
                 budget = 0
+        if not unit.path and unit.attack_target is None:
+            unit.move_goal = None

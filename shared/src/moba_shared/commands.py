@@ -16,4 +16,20 @@ class StopCommand:
     unit_id: int
 
 
-type Command = MoveCommand | StopCommand
+@dataclass(frozen=True, slots=True)
+class AttackCommand:
+    """Chase a unit and keep hitting it with basic attacks."""
+
+    unit_id: int
+    target_id: int
+
+
+@dataclass(frozen=True, slots=True)
+class CastCommand:
+    unit_id: int
+    slot: int
+    target: Vec2
+    """Cursor position; each ability decides how to use it (direction, point...)."""
+
+
+type Command = MoveCommand | StopCommand | AttackCommand | CastCommand

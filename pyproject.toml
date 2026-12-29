@@ -28,7 +28,11 @@ known-first-party = ["moba_shared", "moba_server", "moba_client"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "N", "PL"]
-ignore = ["PLR2004"]  # magic numbers are common in game code
+ignore = [
+    "PLR2004",  # magic numbers are common in game code
+    "PLR0913",  # ...and so are functions with many parameters
+    "PLR0917",
+]
 
 [tool.pyright]
 include = ["shared/src", "server/src", "client/src", "tests"]

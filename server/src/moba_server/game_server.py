@@ -5,20 +5,31 @@ actual network I/O. That keeps all of this testable in memory.
 """
 
 import logging
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, replace
 
-from moba_shared.commands import MoveCommand, StopCommand
+from moba_shared.commands import AttackCommand, CastCommand, MoveCommand, StopCommand
 from moba_shared.constants import PROTOCOL_VERSION, TICK_RATE
+from moba_shared.game_data import GameData
+from moba_shared.geometry import Vec2
 from moba_shared.map_data import MapData
 from moba_shared.protocol import (
+    UNIT_DEAD,
+    AbilityState,
+    AttackOrder,
+    CastOrder,
     ClientInput,
     ConnectAccept,
     ConnectReject,
     ConnectRequest,
     Disconnect,
+    EventState,
     Message,
     MoveOrder,
+    ProjectileState,
     ProtocolError,
+    ResourceState,
+    SelfState,
     Snapshot,
     StopOrder,
     UnitState,
@@ -26,6 +37,7 @@ from moba_shared.protocol import (
     encode,
 )
 from moba_shared.simulation import Simulation
+from moba_shared.units import Unit
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +48,10 @@ CLIENT_TIMEOUT = 5.0
 """Seconds without any packet before a client is dropped."""
 MAX_PLAYERS = 16
 MAX_NAME_LENGTH = 16
+RESPAWN_TIME = 5.0
+"""Seconds; will come from the game mode later."""
+EVENT_RESEND_TICKS = 10
+"""Visual events are repeated in this many snapshots, in case some get lost."""
 
 
 @dataclass(slots=True)
@@ -46,6 +62,8 @@ class Client:
     unit_id: int
     last_heard: float
     last_order_seq: int = 0
+    respawn_at: float | None = None
+    """Simulation time of the hero's respawn, while it is dead."""
 
 
 class GameServer:
@@ -53,13 +71,17 @@ class GameServer:
         self,
         map_id: str,
         map_data: MapData,
+        data: GameData,
         max_players: int = MAX_PLAYERS,
         timeout: float = CLIENT_TIMEOUT,
     ) -> None:
         if not map_data.spawns:
             raise ValueError(f"map {map_id!r} has no spawn points")
+        if not data.heroes:
+            raise ValueError("no heroes in the game data")
         self.map_id = map_id
-        self.sim = Simulation(map_data)
+        self.data = data
+        self.sim = Simulation(map_data, data)
         self.clients: dict[Address, Client] = {}
         self.max_players = max_players
         self.timeout = timeout
@@ -86,13 +108,27 @@ class GameServer:
                 out.append((encode(Disconnect("timed out")), client.addr))
 
         self.sim.step()
-        units = tuple(
-            UnitState(u.id, u.team, u.pos, u.facing) for u in self.sim.units.values()
-        )  # every unit for now; filtered by fog of war later
+        self._handle_deaths_and_respawns()
+
+        units = tuple(self._unit_state(u) for u in self.sim.units.values())
+        projectiles = tuple(
+            ProjectileState(p.id, p.visual, p.pos) for p in self.sim.projectiles.values()
+        )
+        events = tuple(
+            EventState(
+                e.id, e.tick, e.kind, e.visual, e.pos, e.radius, e.direction, e.angle, e.duration
+            )
+            for e in self.sim.events
+            if e.tick > self.sim.tick - EVENT_RESEND_TICKS
+        )
         for client in self.clients.values():
-            snapshot = Snapshot(self.sim.tick, client.last_order_seq, units)
-            out.append((encode(snapshot), client.addr))
+            snapshot = Snapshot(
+                self.sim.tick, client.last_order_seq, units, projectiles, events, self._me(client)
+            )  # every unit for now; filtered by fog of war later
+            out.append((_encode_snapshot(snapshot), client.addr))
         return out
+
+    # --- messages -------------------------------------------------------------------------
 
     def _handle(
         self, msg: Message, addr: Address, client: Client | None, now: float
@@ -118,23 +154,21 @@ class GameServer:
                 )
             if len(self.clients) >= self.max_players:
                 return ConnectReject("server is full")
-            client = self._add(addr, msg.name, now)
+            client = self._add(addr, msg.name, msg.hero, now)
         # A retried request (our accept got lost) gets the same answer again.
         return ConnectAccept(
-            client.player_id, client.unit_id, self.map_id, self.sim.map.content_hash, TICK_RATE
+            client.player_id, client.unit_id, self.map_id, self.data.content_hash, TICK_RATE
         )
 
-    def _add(self, addr: Address, requested_name: str, now: float) -> Client:
+    def _add(self, addr: Address, requested_name: str, hero_id: str, now: float) -> Client:
         player_id = self._next_player_id
         self._next_player_id += 1
-        spawns = self.sim.map.spawns
-        spawn = spawns[self._next_spawn % len(spawns)]
-        self._next_spawn += 1
-        unit = self.sim.spawn_unit(team=player_id, pos=spawn.pos)  # free-for-all for now
+        hero = self.data.heroes.get(hero_id) or self.data.heroes[self.data.hero_ids[0]]
+        unit = self.sim.spawn_hero(hero, team=player_id, pos=self._spawn_point())  # free-for-all
         name = _clean_name(requested_name) or f"Player {player_id}"
         client = Client(addr, player_id, name, unit.id, last_heard=now)
         self.clients[addr] = client
-        log.info("%s joined from %s:%d (player %d)", name, *addr, player_id)
+        log.info("%s joined as %s from %s:%d (player %d)", name, hero.name, *addr, player_id)
         return client
 
     def _remove(self, client: Client, why: str) -> None:
@@ -143,6 +177,7 @@ class GameServer:
         log.info("%s %s", client.name, why)
 
     def _apply_input(self, client: Client, msg: ClientInput) -> None:
+        unit_id = client.unit_id
         for i, order in enumerate(msg.orders):
             seq = msg.first_seq + i
             if seq <= client.last_order_seq:
@@ -150,9 +185,78 @@ class GameServer:
             client.last_order_seq = seq
             match order:
                 case MoveOrder(target=target):
-                    self.sim.submit(MoveCommand(client.unit_id, target))
+                    self.sim.submit(MoveCommand(unit_id, target))
                 case StopOrder():
-                    self.sim.submit(StopCommand(client.unit_id))
+                    self.sim.submit(StopCommand(unit_id))
+                case AttackOrder(target_id=target_id):
+                    self.sim.submit(AttackCommand(unit_id, target_id))
+                case CastOrder(slot=slot, target=target):
+                    self.sim.submit(CastCommand(unit_id, slot, target))
+
+    # --- rules ----------------------------------------------------------------------------
+
+    def _spawn_point(self) -> Vec2:
+        spawns = self.sim.map.spawns
+        spawn = spawns[self._next_spawn % len(spawns)]
+        self._next_spawn += 1
+        return spawn.pos
+
+    def _handle_deaths_and_respawns(self) -> None:
+        by_unit = {c.unit_id: c for c in self.clients.values()}
+        for unit_id, killer_id in self.sim.deaths:
+            client = by_unit.get(unit_id)
+            if client is not None:
+                client.respawn_at = self.sim.time + RESPAWN_TIME
+                killer = by_unit.get(killer_id)
+                log.info("%s was killed by %s", client.name, killer.name if killer else "?")
+        for client in self.clients.values():
+            if client.respawn_at is not None and self.sim.time >= client.respawn_at:
+                client.respawn_at = None
+                self.sim.respawn(client.unit_id, self._spawn_point())
+
+    # --- snapshots ------------------------------------------------------------------------
+
+    def _unit_state(self, u: Unit) -> UnitState:
+        hero = self.data.hero_ids.index(u.hero) + 1 if u.hero in self.data.heroes else 0
+        resources = tuple(
+            ResourceState(self.data.resource_ids.index(p.resource), int(p.value), int(p.max))
+            for p in u.pools
+            if p.resource in self.data.resources
+        )
+        return UnitState(
+            u.id, u.team, hero, UNIT_DEAD if u.dead else 0, u.pos, u.facing,
+            math.ceil(u.health), math.ceil(u.max_health), resources,
+        )  # fmt: skip
+
+    def _me(self, client: Client) -> SelfState:
+        unit = self.sim.units.get(client.unit_id)
+        if unit is None:
+            return SelfState()
+        abilities = tuple(
+            AbilityState(
+                self.data.ability_ids.index(slot.ability),
+                max(0.0, slot.ready_at - self.sim.time),
+                self.data.abilities[slot.ability].cooldown,
+            )
+            for slot in unit.slots
+            if slot.ability in self.data.abilities
+        )
+        respawn_in = max(0.0, client.respawn_at - self.sim.time) if client.respawn_at else 0.0
+        return SelfState(abilities, respawn_in)
+
+
+def _encode_snapshot(snapshot: Snapshot) -> bytes:
+    """Encode, dropping the least important parts if it would not fit in one packet."""
+    for attempt in (
+        snapshot,
+        replace(snapshot, events=()),
+        replace(snapshot, events=(), projectiles=()),
+    ):
+        try:
+            return encode(attempt)
+        except ProtocolError:
+            continue
+    raise ProtocolError("snapshot too large even without events and projectiles")
 
 
 def _clean_name(name: str) -> str:

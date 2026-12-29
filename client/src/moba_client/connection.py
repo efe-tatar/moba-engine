@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 
 from moba_client.session import ClientSession, SessionState
+from moba_shared.data_reader import DataError
+from moba_shared.game_data import GameData, load_game_data
 from moba_shared.map_data import MapData, MapError, load_map, map_file
 from moba_shared.protocol import Order
 
@@ -13,10 +15,11 @@ RECV_BUFFER = 2048
 
 
 class Connection:
-    def __init__(self, host: str, port: int, name: str, data_dir: Path) -> None:
+    def __init__(self, host: str, port: int, name: str, data_dir: Path, hero: str = "") -> None:
         self.server = (host, port)
         self.data_dir = data_dir
-        self.session = ClientSession(name, time.monotonic())
+        self.data: GameData = load_game_data(data_dir)
+        self.session = ClientSession(name, time.monotonic(), hero)
         self.map: MapData | None = None
         self.error: str | None = None
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -73,15 +76,13 @@ class Connection:
     def _load_map(self) -> None:
         assert self.session.accept is not None
         accept = self.session.accept
+        if accept.data_hash != self.data.content_hash:
+            self._fail("your game data differs from the server's (update your copy)")
+            return
         try:
-            loaded = load_map(map_file(self.data_dir, accept.map_id))
-        except (MapError, OSError) as e:
+            self.map = load_map(map_file(self.data_dir, accept.map_id))
+        except (MapError, DataError, OSError) as e:
             self._fail(f"cannot load map {accept.map_id!r}: {e}")
-            return
-        if loaded.content_hash != accept.map_hash:
-            self._fail(f"your copy of map {accept.map_id!r} differs from the server's")
-            return
-        self.map = loaded
 
     def _fail(self, error: str) -> None:
         self.error = error

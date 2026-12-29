@@ -14,7 +14,7 @@ from moba_shared.constants import DEFAULT_PORT
 from moba_shared.geometry import Vec2
 from moba_shared.grid import Cell
 from moba_shared.map_data import MapData
-from moba_shared.protocol import MoveOrder, StopOrder
+from moba_shared.protocol import AttackOrder, MoveOrder, StopOrder
 
 CELL_PX = 32
 FRAME_MS = 8
@@ -70,6 +70,8 @@ class DebugClient:
             self.canvas.create_line(cx - 5, cy + 5, cx + 5, cy - 5, fill="#fff", tags="dynamic")
 
         for u in self.conn.session.snapshots.units():
+            if u.dead:
+                continue
             x, y, r = u.pos.x * CELL_PX, u.pos.y * CELL_PX, 0.4 * CELL_PX
             color = TEAM_COLORS[u.team % len(TEAM_COLORS)]
             width = 3 if u.id == self.conn.my_unit_id else 1
@@ -80,14 +82,28 @@ class DebugClient:
             self.canvas.create_line(
                 x, y, tip.x * CELL_PX, tip.y * CELL_PX, fill="#fff", width=2, tags="dynamic"
             )
-        hint = " | right-click: move, S: stop" if self.conn.map else ""
+            bar = u.health / max(1, u.max_health)
+            top = y - r - 7
+            self.canvas.create_rectangle(x - r, top, x + r, top + 4, fill="#300", tags="dynamic")
+            self.canvas.create_rectangle(
+                x - r, top, x - r + 2 * r * bar, top + 4, fill="#4c4", width=0, tags="dynamic"
+            )
+        for p in self.conn.session.snapshots.projectiles():
+            px, py = p.pos.x * CELL_PX, p.pos.y * CELL_PX
+            self.canvas.create_oval(px - 4, py - 4, px + 4, py + 4, fill="#fa3", tags="dynamic")
+        hint = " | right-click: move/attack, S: stop" if self.conn.map else ""
         self.status.config(text=self.conn.status_text() + hint)
 
     def _on_right_click(self, event: "tk.Event[tk.Canvas]") -> None:
         if self.drawn_map is None:
             return
-        self.click = Vec2(event.x / CELL_PX, event.y / CELL_PX)
-        self.conn.order(MoveOrder(self.click))
+        point = Vec2(event.x / CELL_PX, event.y / CELL_PX)
+        for u in self.conn.session.snapshots.units():
+            if not u.dead and u.id != self.conn.my_unit_id and u.pos.distance_to(point) < 0.5:
+                self.conn.order(AttackOrder(u.id))
+                return
+        self.click = point
+        self.conn.order(MoveOrder(point))
 
     def _quit(self) -> None:
         self.conn.close()
@@ -99,11 +115,13 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--name", default="")
+    parser.add_argument("--hero", default="yusuf")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     args = parser.parse_args()
 
     root = tk.Tk()
-    client = DebugClient(root, Connection(args.host, args.port, args.name, args.data_dir))
+    conn = Connection(args.host, args.port, args.name, args.data_dir, args.hero)
+    client = DebugClient(root, conn)
     client.frame()
     root.mainloop()
 

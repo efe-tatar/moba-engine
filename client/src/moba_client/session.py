@@ -32,8 +32,9 @@ class SessionState(Enum):
 
 
 class ClientSession:
-    def __init__(self, name: str, now: float) -> None:
+    def __init__(self, name: str, now: float, hero: str = "") -> None:
         self.name = name
+        self.hero = hero
         self.state = SessionState.CONNECTING
         self.accept: ConnectAccept | None = None
         self.close_reason: str | None = None
@@ -83,7 +84,7 @@ class ClientSession:
                     self._close("could not reach the server")
                 elif now - self._last_sent >= CONNECT_RETRY:
                     self._last_sent = now
-                    return [encode(ConnectRequest(PROTOCOL_VERSION, self.name))]
+                    return [encode(ConnectRequest(PROTOCOL_VERSION, self.name, self.hero))]
             case SessionState.CONNECTED:
                 if now - self._last_heard > SERVER_TIMEOUT:
                     self._close("connection lost")

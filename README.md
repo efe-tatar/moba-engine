@@ -18,8 +18,8 @@ Requires [uv](https://docs.astral.sh/uv/).
 ```sh
 uv sync                 # install everything
 uv run moba-server      # start a server
-uv run moba-client --name Efe             # 3D client
-uv run moba-debug-client --name Efe      # 2D debug client (right-click: move, S: stop)
+uv run moba-client --name Efe --hero yusuf   # 3D client
+uv run moba-debug-client --name Efe      # 2D debug client (right-click: move/attack, S: stop)
 uv run moba-debug-client --host 192.168.1.20   # join a server on another machine
 
 uv run pytest           # tests
@@ -35,7 +35,9 @@ are for QWERTY; on AZERTY, Q is A, W is Z and Y stays Y.
 
 | Input | Action |
 |---|---|
-| Right-click (hold to keep steering) | Move |
+| Right-click on the ground (hold to keep steering) | Move |
+| Right-click on an enemy | Attack it |
+| Q W E R | Cast abilities towards the cursor (A Z E R on AZERTY) |
 | S | Stop |
 | Y | Lock / unlock the camera on your hero |
 | Space (hold) | Centre the camera on your hero |

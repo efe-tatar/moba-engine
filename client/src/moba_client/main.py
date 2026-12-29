@@ -15,6 +15,7 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--name", default="")
+    parser.add_argument("--hero", default="yusuf", help="hero id (file name in data/heroes)")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     args = parser.parse_args()
 
@@ -31,7 +32,7 @@ def main() -> None:
             raise SystemExit("Could not create a window (OpenGL 3.3 required)")
         glfw.make_context_current(window)
         glfw.swap_interval(1)
-        conn = Connection(args.host, args.port, args.name, args.data_dir)
+        conn = Connection(args.host, args.port, args.name, args.data_dir, args.hero)
         GameClient(window, conn).run()
     finally:
         glfw.terminate()

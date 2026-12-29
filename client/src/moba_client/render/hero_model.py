@@ -1,4 +1,7 @@
-"""Box-model heroes: a few cubes per hero, posed every frame (walk swing)."""
+"""Box models: a few cubes per unit, posed every frame (walk swing).
+
+Each hero id can have its own model; unknown heroes use the humanoid one.
+"""
 
 import math
 from dataclasses import dataclass
@@ -11,31 +14,59 @@ type Color = tuple[float, float, float]
 @dataclass(frozen=True, slots=True)
 class Part:
     size: tuple[float, float, float]
-    """Box size along (forward, up, side). The model faces +x."""
+    """Box size along (forward, up, side). Models face +x."""
     center: tuple[float, float, float]
     pivot_y: float
     """Height of the joint the part swings around (hip or shoulder)."""
     swing: float
     """How much of the walk swing this part follows (sign = phase)."""
     color: str
-    """'team', 'team_dark', 'skin', 'eyes' or 'legs'."""
+    """Colour role: 'team', 'team_dark', 'light', 'dark' or 'eyes'."""
 
 
-PARTS = (
-    Part((0.18, 0.40, 0.18), (0.0, 0.20, -0.10), 0.40, 1.0, "legs"),
-    Part((0.18, 0.40, 0.18), (0.0, 0.20, 0.10), 0.40, -1.0, "legs"),
+HUMANOID = (
+    Part((0.18, 0.40, 0.18), (0.0, 0.20, -0.10), 0.40, 1.0, "dark"),
+    Part((0.18, 0.40, 0.18), (0.0, 0.20, 0.10), 0.40, -1.0, "dark"),
     Part((0.22, 0.42, 0.40), (0.0, 0.61, 0.0), 0.0, 0.0, "team"),
     Part((0.16, 0.40, 0.14), (0.0, 0.62, -0.27), 0.80, -0.8, "team_dark"),
     Part((0.16, 0.40, 0.14), (0.0, 0.62, 0.27), 0.80, 0.8, "team_dark"),
-    Part((0.32, 0.32, 0.32), (0.0, 0.99, 0.0), 0.0, 0.0, "skin"),
+    Part((0.32, 0.32, 0.32), (0.0, 0.99, 0.0), 0.0, 0.0, "light"),
     Part((0.02, 0.06, 0.06), (0.165, 1.01, -0.07), 0.0, 0.0, "eyes"),
     Part((0.02, 0.06, 0.06), (0.165, 1.01, 0.07), 0.0, 0.0, "eyes"),
 )
 
-SKIN: Color = (0.93, 0.76, 0.62)
-LEGS: Color = (0.22, 0.22, 0.30)
+DRAKE = (  # Yusuf: a dog-like fire drake on four legs
+    Part((0.12, 0.26, 0.12), (0.20, 0.13, -0.13), 0.26, 1.0, "team_dark"),
+    Part((0.12, 0.26, 0.12), (0.20, 0.13, 0.13), 0.26, -1.0, "team_dark"),
+    Part((0.12, 0.26, 0.12), (-0.20, 0.13, -0.13), 0.26, -1.0, "team_dark"),
+    Part((0.12, 0.26, 0.12), (-0.20, 0.13, 0.13), 0.26, 1.0, "team_dark"),
+    Part((0.62, 0.30, 0.36), (0.0, 0.40, 0.0), 0.0, 0.0, "team"),
+    Part((0.50, 0.06, 0.26), (0.0, 0.26, 0.0), 0.0, 0.0, "light"),  # belly
+    Part((0.36, 0.30, 0.32), (0.40, 0.66, 0.0), 0.0, 0.0, "team"),  # head
+    Part((0.18, 0.14, 0.22), (0.64, 0.60, 0.0), 0.0, 0.0, "light"),  # snout
+    Part((0.04, 0.04, 0.04), (0.735, 0.64, -0.05), 0.0, 0.0, "eyes"),  # nostrils
+    Part((0.04, 0.04, 0.04), (0.735, 0.64, 0.05), 0.0, 0.0, "eyes"),
+    Part((0.02, 0.07, 0.07), (0.585, 0.72, -0.09), 0.0, 0.0, "eyes"),
+    Part((0.02, 0.07, 0.07), (0.585, 0.72, 0.09), 0.0, 0.0, "eyes"),
+    Part((0.10, 0.20, 0.06), (0.32, 0.72, -0.19), 0.0, 0.0, "team_dark"),  # floppy ears
+    Part((0.10, 0.20, 0.06), (0.32, 0.72, 0.19), 0.0, 0.0, "team_dark"),
+    Part((0.22, 0.03, 0.16), (-0.02, 0.57, -0.25), 0.0, 0.0, "team_dark"),  # little wings
+    Part((0.22, 0.03, 0.16), (-0.02, 0.57, 0.25), 0.0, 0.0, "team_dark"),
+    Part((0.36, 0.10, 0.10), (-0.46, 0.46, 0.0), 0.0, 0.0, "team"),  # tail
+    Part((0.10, 0.12, 0.12), (-0.66, 0.50, 0.0), 0.0, 0.0, "light"),  # tail tip
+)
+
+MODELS: dict[str, tuple[Part, ...]] = {"yusuf": DRAKE}
+MAX_PARTS = max(len(m) for m in (*MODELS.values(), HUMANOID))
+
+LIGHT: Color = (0.93, 0.80, 0.62)
+DARK: Color = (0.22, 0.22, 0.30)
 EYES: Color = (0.10, 0.08, 0.12)
 MAX_SWING = math.radians(35)
+
+
+def model_for(hero: str | None) -> tuple[Part, ...]:
+    return MODELS.get(hero or "", HUMANOID)
 
 
 def part_color(part: Part, team_color: Color) -> Color:
@@ -43,16 +74,18 @@ def part_color(part: Part, team_color: Color) -> Color:
         case "team":
             return team_color
         case "team_dark":
-            return (team_color[0] * 0.75, team_color[1] * 0.75, team_color[2] * 0.75)
-        case "skin":
-            return SKIN
+            return (team_color[0] * 0.72, team_color[1] * 0.72, team_color[2] * 0.72)
+        case "light":
+            return LIGHT
         case "eyes":
             return EYES
         case _:
-            return LEGS
+            return DARK
 
 
-def pose(x: float, z: float, facing: float, swing: float) -> list[glm.mat4]:
+def pose(
+    parts: tuple[Part, ...], x: float, z: float, facing: float, swing: float
+) -> list[glm.mat4]:
     """Model matrix of every part (for a unit cube centred on the origin).
 
     facing: radians on the ground plane (0 = +x, towards +z); swing: -1..1 walk phase.
@@ -61,7 +94,7 @@ def pose(x: float, z: float, facing: float, swing: float) -> list[glm.mat4]:
     # Ground angle (towards +z) becomes a rotation about -y in world space.
     base = glm.rotate(base, -facing, glm.vec3(0.0, 1.0, 0.0))
     matrices: list[glm.mat4] = []
-    for part in PARTS:
+    for part in parts:
         m = base
         if part.swing:
             pivot = glm.vec3(0.0, part.pivot_y, 0.0)

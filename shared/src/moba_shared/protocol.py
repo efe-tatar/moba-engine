@@ -16,7 +16,11 @@ MAX_PACKET_SIZE = 1200
 """Stay under typical internet MTUs so packets are never fragmented."""
 
 _HEADER = struct.Struct("<4sB")
-_UNIT_STATE = struct.Struct("<IHfff")
+_UNIT_STATE = struct.Struct("<IHBBfffHHB")
+_RESOURCE_STATE = struct.Struct("<BHH")
+_PROJECTILE_STATE = struct.Struct("<IBff")
+_EVENT_STATE = struct.Struct("<IIBBffffff")
+_ABILITY_STATE = struct.Struct("<Hff")
 
 
 class ProtocolError(ValueError):
@@ -35,6 +39,8 @@ class MsgType(IntEnum):
 class OrderKind(IntEnum):
     MOVE = 1
     STOP = 2
+    ATTACK = 3
+    CAST = 4
 
 
 # --- Orders: what a player asks their hero to do ---------------------------------------
@@ -50,7 +56,19 @@ class StopOrder:
     pass
 
 
-type Order = MoveOrder | StopOrder
+@dataclass(frozen=True, slots=True)
+class AttackOrder:
+    target_id: int
+
+
+@dataclass(frozen=True, slots=True)
+class CastOrder:
+    slot: int
+    target: Vec2
+    """Cursor position on the ground."""
+
+
+type Order = MoveOrder | StopOrder | AttackOrder | CastOrder
 
 
 # --- Messages -----------------------------------------------------------------------------
@@ -62,6 +80,8 @@ class ConnectRequest:
 
     protocol_version: int
     name: str
+    hero: str
+    """Hero id the player wants (until the lobby exists)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +91,8 @@ class ConnectAccept:
     player_id: int
     unit_id: int
     map_id: str
-    map_hash: str
+    data_hash: str
+    """Hash of the whole data/ folder; the client must have identical data."""
     tick_rate: int
 
 
@@ -95,11 +116,71 @@ class ClientInput:
 
 
 @dataclass(frozen=True, slots=True)
+class ResourceState:
+    resource: int
+    """Index in GameData.resource_ids."""
+    value: int
+    max: int
+
+
+UNIT_DEAD = 1
+"""UnitState.flags bit."""
+
+
+@dataclass(frozen=True, slots=True)
 class UnitState:
     id: int
     team: int
+    hero: int
+    """Index in GameData.hero_ids + 1; 0 = not a hero."""
+    flags: int
     pos: Vec2
     facing: float
+    health: int
+    """Rounded up, so a living unit never shows 0."""
+    max_health: int
+    resources: tuple[ResourceState, ...] = ()
+
+    @property
+    def dead(self) -> bool:
+        return bool(self.flags & UNIT_DEAD)
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectileState:
+    id: int
+    visual: int
+    pos: Vec2
+
+
+@dataclass(frozen=True, slots=True)
+class EventState:
+    id: int
+    tick: int
+    kind: int
+    visual: int
+    pos: Vec2
+    radius: float
+    direction: float
+    angle: float
+    duration: float
+
+
+@dataclass(frozen=True, slots=True)
+class AbilityState:
+    ability: int
+    """Index in GameData.ability_ids."""
+    cooldown_left: float
+    cooldown_total: float
+
+
+@dataclass(frozen=True, slots=True)
+class SelfState:
+    """Things only the player controlling the hero needs."""
+
+    abilities: tuple[AbilityState, ...] = ()
+    respawn_in: float = 0.0
+    """Seconds until respawn while dead, else 0."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +191,10 @@ class Snapshot:
     last_order_seq: int
     """Highest order sequence number of this client the server has applied."""
     units: tuple[UnitState, ...]
+    projectiles: tuple[ProjectileState, ...] = ()
+    events: tuple[EventState, ...] = ()
+    """Recent one-off visual events; repeated for a while, deduplicated by id."""
+    me: SelfState = SelfState()
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,12 +255,13 @@ def _encode(msg: Message) -> bytes:
             w = _Writer(MsgType.CONNECT_REQUEST)
             w.u16(msg.protocol_version)
             w.string(msg.name)
+            w.string(msg.hero)
         case ConnectAccept():
             w = _Writer(MsgType.CONNECT_ACCEPT)
             w.u32(msg.player_id)
             w.u32(msg.unit_id)
             w.string(msg.map_id)
-            w.string(msg.map_hash)
+            w.string(msg.data_hash)
             w.u16(msg.tick_rate)
         case ConnectReject():
             w = _Writer(MsgType.CONNECT_REJECT)
@@ -193,17 +279,51 @@ def _encode(msg: Message) -> bytes:
                         w.f32(t.y)
                     case StopOrder():
                         w.u8(OrderKind.STOP)
+                    case AttackOrder(target_id=target_id):
+                        w.u8(OrderKind.ATTACK)
+                        w.u32(target_id)
+                    case CastOrder(slot=slot, target=t):
+                        w.u8(OrderKind.CAST)
+                        w.u8(slot)
+                        w.f32(t.x)
+                        w.f32(t.y)
         case Snapshot():
             w = _Writer(MsgType.SNAPSHOT)
-            w.u32(msg.tick)
-            w.u32(msg.last_order_seq)
-            w.u16(len(msg.units))
-            for u in msg.units:
-                w.raw(_UNIT_STATE.pack(u.id, u.team, u.pos.x, u.pos.y, u.facing))
+            _write_snapshot(w, msg)
         case Disconnect():
             w = _Writer(MsgType.DISCONNECT)
             w.string(msg.reason)
     return w.finish()
+
+
+def _write_snapshot(w: _Writer, msg: Snapshot) -> None:
+    w.u32(msg.tick)
+    w.u32(msg.last_order_seq)
+    w.u16(len(msg.units))
+    for u in msg.units:
+        w.raw(
+            _UNIT_STATE.pack(
+                u.id, u.team, u.hero, u.flags, u.pos.x, u.pos.y, u.facing,
+                u.health, u.max_health, len(u.resources),
+            )
+        )  # fmt: skip
+        for r in u.resources:
+            w.raw(_RESOURCE_STATE.pack(r.resource, r.value, r.max))
+    w.u16(len(msg.projectiles))
+    for p in msg.projectiles:
+        w.raw(_PROJECTILE_STATE.pack(p.id, p.visual, p.pos.x, p.pos.y))
+    w.u8(len(msg.events))
+    for e in msg.events:
+        w.raw(
+            _EVENT_STATE.pack(
+                e.id, e.tick, e.kind, e.visual, e.pos.x, e.pos.y,
+                e.radius, e.direction, e.angle, e.duration,
+            )
+        )  # fmt: skip
+    w.u8(len(msg.me.abilities))
+    for a in msg.me.abilities:
+        w.raw(_ABILITY_STATE.pack(a.ability, a.cooldown_left, a.cooldown_total))
+    w.f32(msg.me.respawn_in)
 
 
 # --- Decoding -----------------------------------------------------------------------------
@@ -246,9 +366,36 @@ class _Reader:
             raise ProtocolError("invalid UTF-8") from None
 
     def unit_state(self) -> UnitState:
-        uid, team, x, y, facing = self._unpack(_UNIT_STATE)
-        pos = Vec2(_finite(float(x)), _finite(float(y)))
-        return UnitState(int(uid), int(team), pos, _finite(float(facing)))
+        uid, team, hero, flags, x, y, facing, hp, max_hp, n = self._unpack(_UNIT_STATE)
+        resources = tuple(self.resource_state() for _ in range(int(n)))
+        return UnitState(
+            int(uid), int(team), int(hero), int(flags), self._vec(x, y),
+            _finite(float(facing)), int(hp), int(max_hp), resources,
+        )  # fmt: skip
+
+    def resource_state(self) -> ResourceState:
+        res, value, maximum = self._unpack(_RESOURCE_STATE)
+        return ResourceState(int(res), int(value), int(maximum))
+
+    def projectile_state(self) -> ProjectileState:
+        pid, visual, x, y = self._unpack(_PROJECTILE_STATE)
+        return ProjectileState(int(pid), int(visual), self._vec(x, y))
+
+    def event_state(self) -> EventState:
+        eid, tick, kind, visual, x, y, *rest = self._unpack(_EVENT_STATE)
+        radius, direction, angle, duration = (_finite(float(v)) for v in rest)
+        return EventState(
+            int(eid), int(tick), int(kind), int(visual), self._vec(x, y),
+            radius, direction, angle, duration,
+        )  # fmt: skip
+
+    def ability_state(self) -> AbilityState:
+        ability, left, total = self._unpack(_ABILITY_STATE)
+        return AbilityState(int(ability), _finite(float(left)), _finite(float(total)))
+
+    @staticmethod
+    def _vec(x: float, y: float) -> Vec2:
+        return Vec2(_finite(float(x)), _finite(float(y)))
 
     def end(self) -> None:
         if self._pos != len(self._data):
@@ -276,7 +423,7 @@ def decode(data: bytes) -> Message:
     msg: Message
     match kind:
         case MsgType.CONNECT_REQUEST:
-            msg = ConnectRequest(r.u16(), r.string())
+            msg = ConnectRequest(r.u16(), r.string(), r.string())
         case MsgType.CONNECT_ACCEPT:
             msg = ConnectAccept(r.u32(), r.u32(), r.string(), r.string(), r.u16())
         case MsgType.CONNECT_REJECT:
@@ -286,7 +433,12 @@ def decode(data: bytes) -> Message:
             msg = ClientInput(ack_tick, first_seq, tuple(_order(r) for _ in range(r.u8())))
         case MsgType.SNAPSHOT:
             tick, last_seq = r.u32(), r.u32()
-            msg = Snapshot(tick, last_seq, tuple(r.unit_state() for _ in range(r.u16())))
+            units = tuple(r.unit_state() for _ in range(r.u16()))
+            projectiles = tuple(r.projectile_state() for _ in range(r.u16()))
+            events = tuple(r.event_state() for _ in range(r.u8()))
+            abilities = tuple(r.ability_state() for _ in range(r.u8()))
+            me = SelfState(abilities, r.f32())
+            msg = Snapshot(tick, last_seq, units, projectiles, events, me)
         case MsgType.DISCONNECT:
             msg = Disconnect(r.string())
     r.end()
@@ -299,4 +451,8 @@ def _order(r: _Reader) -> Order:
         return MoveOrder(Vec2(r.f32(), r.f32()))
     if kind == OrderKind.STOP:
         return StopOrder()
+    if kind == OrderKind.ATTACK:
+        return AttackOrder(r.u32())
+    if kind == OrderKind.CAST:
+        return CastOrder(r.u8(), Vec2(r.f32(), r.f32()))
     raise ProtocolError(f"unknown order kind {kind}")

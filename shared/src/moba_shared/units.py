@@ -1,8 +1,36 @@
-"""Units: anything that exists in the world (heroes now; minions, turrets... later)."""
+"""Units and other things that live in the simulation."""
 
 from dataclasses import dataclass, field
+from enum import IntEnum
 
+from moba_shared.effects import Effect, Visual
+from moba_shared.game_data import AttackDef
 from moba_shared.geometry import Vec2
+
+
+@dataclass(slots=True)
+class Pool:
+    """A resource a unit has right now (mana, energy, ...)."""
+
+    resource: str
+    value: float
+    max: float
+    regen: float
+    start: float
+
+
+@dataclass(slots=True)
+class AbilitySlot:
+    ability: str
+    """Ability id; can be swapped at runtime (items, power-ups...)."""
+    ready_at: float = 0.0
+
+
+@dataclass(slots=True)
+class DamageOverTimeStatus:
+    per_second: float
+    until: float
+    source: int
 
 
 @dataclass(slots=True)
@@ -18,3 +46,68 @@ class Unit:
     """Direction the unit looks at, in radians."""
     path: list[Vec2] = field(default_factory=list[Vec2])
     """Remaining waypoints; empty when standing still."""
+    move_goal: Vec2 | None = None
+    """Where the last move order wanted to go (kept to resume after a dash)."""
+
+    hero: str | None = None
+    max_health: float = 100.0
+    health: float = 100.0
+    health_regen: float = 0.0
+    dead: bool = False
+    pools: list[Pool] = field(default_factory=list[Pool])
+    slots: list[AbilitySlot] = field(default_factory=list[AbilitySlot])
+    dots: list[DamageOverTimeStatus] = field(default_factory=list[DamageOverTimeStatus])
+
+    attack: AttackDef | None = None
+    attack_target: int | None = None
+    attack_ready_at: float = 0.0
+    windup_until: float | None = None
+    repath_at: float = 0.0
+    dash_to: Vec2 | None = None
+    dash_speed: float = 0.0
+
+    def pool(self, resource: str) -> Pool | None:
+        return next((p for p in self.pools if p.resource == resource), None)
+
+
+@dataclass(slots=True)
+class LiveProjectile:
+    id: int
+    owner: int
+    team: int
+    pos: Vec2
+    direction: Vec2
+    speed: float
+    radius: float
+    remaining: float
+    """Distance left before it fizzles out."""
+    pierce: bool
+    visual: Visual
+    on_hit: tuple[Effect, ...]
+    homing_target: int | None = None
+    """Basic attacks follow their target and always hit (unless it dies first)."""
+    hit: set[int] = field(default_factory=set[int])
+
+
+class EventKind(IntEnum):
+    BURST = 1
+    """An area effect going off."""
+    WARNING = 2
+    """Something will hit this area soon."""
+
+
+@dataclass(frozen=True, slots=True)
+class VisualEvent:
+    """Something the client should show once: explosions, warnings..."""
+
+    id: int
+    tick: int
+    kind: EventKind
+    visual: Visual
+    pos: Vec2
+    radius: float
+    direction: float
+    """Radians; for cones."""
+    angle: float
+    """Cone width in radians (2*pi for circles)."""
+    duration: float

@@ -80,6 +80,35 @@ tests/
 - An ability is defined in data as a **combination of building blocks**: projectile, dash, area, damage, heal, apply buff/debuff, summon, and so on. Adding a new building block needs code. Adding a new ability normally does not.
 - **No levels and no XP.** All power comes from **items** (bought with gold) and **power-ups** (picked up in the world).
 - **Buffs:** effects with a duration that change stats or slots.
+- **Quick cast:** pressing an ability key casts it immediately towards the cursor. Targeting indicators will come later; each ability already records its range and shape.
+- **Basic attacks:** right-clicking an enemy chases it until in range, then attacks at the hero's attack speed. Ranged attacks are projectiles that follow their target. Any move order cancels the attack.
+- **Damage:** one damage type for now.
+- **Death:** a dead hero respawns after a timer (5 s for now; later set by the game type).
+
+### Resources
+
+Resources are generic. A **resource type** (`data/resources/*.toml`) has a name and a bar colour. Each hero lists the resources it has, with its own `max`, `regen` (negative values make it decay) and `start`. Heroes can have mana, energy, nothing, or resources unrelated to ability costs (heat, stacks...). Ability costs name the resource, for example `cost = { mana = 50 }`. **Health** stays separate because it decides death.
+
+### Building blocks (current)
+
+| Effect | What it does |
+|---|---|
+| `projectile` | Flies in the cast direction; stops at the first enemy or passes through (`pierce`). Walls stop it, void does not. Runs `on_hit` effects. |
+| `area` | Circle or cone, at the target point or around the caster. Runs its effects on every enemy inside. |
+| `dash` | Moves the caster in a straight line to the target point; walls and void stop it. |
+| `delay` | Waits, optionally shows a warning circle, then runs its effects. |
+| `damage` | Instant damage. |
+| `damage_over_time` | Total damage spread over a duration (burning...). |
+
+Data files are checked strictly: unknown keys, wrong types and references to missing abilities or resources are errors that name the file and the place.
+
+### Heroes
+
+| Hero | Id | Style | Status |
+|---|---|---|---|
+| **Yusuf** | `yusuf` | Fire drake pup, ranged. Q Fire Spit (projectile + burn), W Scorch (cone), E Hop (dash), R Ember Rain (delayed area). | Playable |
+| **Hooker** | `hooker` | Heavy steam robot, melee. Q hook that pulls, W speed boost then a slow, E next attack stuns, R shockwave around itself. | Next (needs pull, buffs, stun, attack modifiers) |
+| **Zalim Büşra** | `zalim_busra` | Mid-range mage with a controllable orb; her abilities act where the orb is. | After Hooker (needs the orb, shields, allies) |
 
 ---
 

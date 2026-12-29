@@ -10,6 +10,7 @@ from pathlib import Path
 from moba_server.game_server import Address, GameServer, Outgoing
 from moba_server.tick_clock import TickClock
 from moba_shared.constants import DEFAULT_PORT, PROTOCOL_VERSION, TICK_DT, TICK_RATE
+from moba_shared.game_data import load_game_data
 from moba_shared.map_data import load_map, map_file
 
 log = logging.getLogger("moba_server")
@@ -26,7 +27,8 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
 
-    server = GameServer(args.map, load_map(map_file(args.data_dir, args.map)))
+    map_data = load_map(map_file(args.data_dir, args.map))
+    server = GameServer(args.map, map_data, load_game_data(args.data_dir))
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((args.host, args.port))
     sock.setblocking(False)

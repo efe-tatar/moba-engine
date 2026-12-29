@@ -57,3 +57,13 @@ class Camera:
         t = -a.y / direction.y
         hit = a + direction * t
         return Vec2(hit.x, hit.z)
+
+    def to_screen(
+        self, ground: Vec2, height: float, width_px: int, height_px: int
+    ) -> tuple[float, float] | None:
+        """Window pixel position (origin top-left) of a point above the ground."""
+        clip = self.view_proj() * glm.vec4(ground.x, height, ground.y, 1.0)
+        if clip.w <= 0:
+            return None
+        x, y = clip.x / clip.w, clip.y / clip.w
+        return (x + 1) / 2 * width_px, (1 - y) / 2 * height_px

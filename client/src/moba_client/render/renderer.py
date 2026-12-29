@@ -1,5 +1,6 @@
-"""Draws the world with moderngl: terrain, heroes, ground decals."""
+"""Draws the world with moderngl: terrain, units, projectiles, ground decals, UI rects."""
 
+import math
 import struct
 from dataclasses import dataclass
 from importlib.resources import files
@@ -8,11 +9,12 @@ import moderngl
 import numpy as np
 from pyglm import glm
 
-from moba_client.interpolation import UnitView
+from moba_client.interpolation import ProjectileView, UnitView
 from moba_client.render.camera import Camera
-from moba_client.render.hero_model import PARTS, WalkAnimator, part_color, pose
+from moba_client.render.hero_model import MAX_PARTS, WalkAnimator, model_for, part_color, pose
 from moba_client.render.textures import build_atlas
 from moba_client.render.voxels import FACES, build_terrain
+from moba_shared.effects import Visual
 from moba_shared.grid import Grid
 
 FOG_COLOR = (0.52, 0.57, 0.64)
@@ -23,7 +25,16 @@ TEAM_COLORS = (
     (0.86, 0.20, 0.24), (0.24, 0.66, 0.30), (0.26, 0.40, 0.85), (0.95, 0.55, 0.20),
     (0.58, 0.24, 0.72), (0.26, 0.78, 0.90), (0.92, 0.30, 0.86),
 )  # fmt: skip
-MAX_INSTANCES = 64 * len(PARTS)
+MAX_INSTANCES = 64 * MAX_PARTS + 256
+INSTANCE_FLOATS = 20  # mat4 + rgba (a = emissive)
+MAX_RECTS = 512
+PROJECTILE_LOOKS: dict[int, tuple[float, tuple[float, float, float]]] = {
+    Visual.FIREBALL: (0.20, (1.0, 0.55, 0.15)),
+    Visual.FIRE_SPIT: (0.32, (1.0, 0.78, 0.25)),
+}
+"""Visual -> (cube size, colour) for projectiles."""
+
+type RGBA = tuple[float, float, float, float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +45,18 @@ class Decal:
     color: tuple[float, float, float]
     alpha: float
     thickness: float = 0.18
+    fill: float = 0.0
+    direction: float = 0.0
+    half_angle: float = math.pi
+
+
+@dataclass(frozen=True, slots=True)
+class Rect:
+    x: float
+    y: float
+    w: float
+    h: float
+    color: RGBA
 
 
 def team_color(team: int) -> tuple[float, float, float]:
@@ -63,9 +86,13 @@ class Renderer:
     def __init__(self, ctx: moderngl.Context) -> None:
         self.ctx = ctx
         self.walk = WalkAnimator()
+        self.hero_ids: tuple[str, ...] = ()
+        """GameData.hero_ids, to turn UnitView.hero indexes into model names."""
+        self._time = 0.0
         self._terrain_prog = self._program("terrain")
         self._unit_prog = self._program("unit")
         self._decal_prog = self._program("decal")
+        self._ui_prog = self._program("ui")
 
         atlas = build_atlas()[::-1].copy()  # OpenGL textures start at the bottom row
         self._atlas = ctx.texture((atlas.shape[1], atlas.shape[0]), 4, atlas.tobytes())
@@ -74,17 +101,24 @@ class Renderer:
 
         self._terrain_vao: moderngl.VertexArray | None = None
         cube = ctx.buffer(_cube_vertices())
-        self._instances = ctx.buffer(reserve=MAX_INSTANCES * 19 * 4, dynamic=True)
+        self._instances = ctx.buffer(reserve=MAX_INSTANCES * INSTANCE_FLOATS * 4, dynamic=True)
         self._unit_vao = _vertex_array(
             ctx,
             self._unit_prog,
             [
                 (cube, "3f 3f", "in_pos", "in_normal"),
-                (self._instances, "16f 3f/i", "i_model", "i_color"),
+                (self._instances, "16f 4f/i", "i_model", "i_color"),
             ],
         )
         quad = ctx.buffer(np.array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1], "f4").tobytes())
         self._decal_vao = _vertex_array(ctx, self._decal_prog, [(quad, "2f", "in_quad")])
+        corners = ctx.buffer(np.array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], "f4").tobytes())
+        self._rects = ctx.buffer(reserve=MAX_RECTS * 8 * 4, dynamic=True)
+        self._ui_vao = _vertex_array(
+            ctx,
+            self._ui_prog,
+            [(corners, "2f", "in_corner"), (self._rects, "4f 4f/i", "i_rect", "i_color")],
+        )
 
     def set_map(self, grid: Grid) -> None:
         vertices = self.ctx.buffer(build_terrain(grid).tobytes())
@@ -98,9 +132,11 @@ class Renderer:
         self,
         camera: Camera,
         units: list[UnitView],
+        projectiles: list[ProjectileView],
         decals: list[Decal],
         dt: float,
     ) -> None:
+        self._time += dt
         ctx = self.ctx
         ctx.clear(*FOG_COLOR)
         ctx.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
@@ -119,33 +155,72 @@ class Renderer:
             _write(self._terrain_prog, "u_atlas", struct.pack("i", 0))
             self._terrain_vao.render()
 
-        self._draw_units(units, dt)
+        self._draw_instances(units, projectiles, dt)
 
         ctx.disable(moderngl.CULL_FACE)  # decal quads are flat; draw both sides
         ctx.enable(moderngl.BLEND)
         ctx.fbo.depth_mask = False
         _write(self._decal_prog, "u_view_proj", view_proj)
         for d in decals:
-            _write(self._decal_prog, "u_center", struct.pack("2f", d.x, d.z))
-            _write(self._decal_prog, "u_radius", struct.pack("f", d.radius))
-            _write(self._decal_prog, "u_color", struct.pack("3f", *d.color))
-            _write(self._decal_prog, "u_alpha", struct.pack("f", d.alpha))
-            _write(self._decal_prog, "u_thickness", struct.pack("f", d.thickness))
+            prog = self._decal_prog
+            _write(prog, "u_center", struct.pack("2f", d.x, d.z))
+            _write(prog, "u_radius", struct.pack("f", d.radius))
+            _write(prog, "u_color", struct.pack("3f", *d.color))
+            _write(prog, "u_alpha", struct.pack("f", d.alpha))
+            _write(prog, "u_thickness", struct.pack("f", d.thickness))
+            _write(prog, "u_fill", struct.pack("f", d.fill))
+            _write(prog, "u_direction", struct.pack("f", d.direction))
+            _write(prog, "u_half_angle", struct.pack("f", d.half_angle))
             self._decal_vao.render()
         ctx.fbo.depth_mask = True
         ctx.disable(moderngl.BLEND)
 
-    def _draw_units(self, units: list[UnitView], dt: float) -> None:
+    def draw_ui(self, rects: list[Rect], width: int, height: int) -> None:
+        """Flat rectangles over everything, in window pixels."""
+        if not rects:
+            return
+        ctx = self.ctx
+        ctx.disable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
+        ctx.enable(moderngl.BLEND)
+        data = bytearray()
+        for r in rects[:MAX_RECTS]:
+            data += struct.pack("8f", r.x, r.y, r.w, r.h, *r.color)
+        self._rects.write(bytes(data))
+        _write(self._ui_prog, "u_screen", struct.pack("2f", width, height))
+        self._ui_vao.render(instances=min(len(rects), MAX_RECTS))
+        ctx.disable(moderngl.BLEND)
+
+    def _draw_instances(
+        self, units: list[UnitView], projectiles: list[ProjectileView], dt: float
+    ) -> None:
         self.walk.forget_except({u.id for u in units})
         data = bytearray()
         count = 0
-        for u in units[: MAX_INSTANCES // len(PARTS)]:
+        for u in units:
+            if u.dead:
+                continue
+            hero = self.hero_ids[u.hero - 1] if 0 < u.hero <= len(self.hero_ids) else None
+            parts = model_for(hero)
+            if count + len(parts) > MAX_INSTANCES:
+                break
             swing = self.walk.update(u.id, u.pos.x, u.pos.y, dt)
             color = team_color(u.team)
-            for part, matrix in zip(PARTS, pose(u.pos.x, u.pos.y, u.facing, swing), strict=True):
+            for part, matrix in zip(
+                parts, pose(parts, u.pos.x, u.pos.y, u.facing, swing), strict=True
+            ):
                 data += matrix.to_bytes()
-                data += struct.pack("3f", *part_color(part, color))
+                data += struct.pack("4f", *part_color(part, color), 0.0)
                 count += 1
+        for p in projectiles:
+            if count >= MAX_INSTANCES:
+                break
+            size, color = PROJECTILE_LOOKS.get(p.visual, (0.2, (1.0, 1.0, 1.0)))
+            spin = self._time * 9.0 + p.id
+            m = glm.translate(glm.vec3(p.pos.x, 0.6, p.pos.y))
+            m = glm.rotate(m, spin, glm.normalize(glm.vec3(1.0, 1.0, 0.3)))
+            data += glm.scale(m, glm.vec3(size)).to_bytes()
+            data += struct.pack("4f", *color, 1.0)
+            count += 1
         if count:
             self._instances.write(bytes(data))
             self._unit_vao.render(instances=count)

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from moba_client.session import ClientSession, SessionState
 from moba_server.game_server import Address, GameServer
+from moba_shared.game_data import load_game_data
 from moba_shared.geometry import Vec2
 from moba_shared.map_data import load_map, map_file
 from moba_shared.protocol import MoveOrder
@@ -15,7 +16,7 @@ DT = 1 / 30
 
 
 def new_server() -> GameServer:
-    return GameServer("test_arena", load_map(map_file(DATA, "test_arena")))
+    return GameServer("test_arena", load_map(map_file(DATA, "test_arena")), load_game_data(DATA))
 
 
 def test_two_clients_see_each_other_move_in_memory() -> None:

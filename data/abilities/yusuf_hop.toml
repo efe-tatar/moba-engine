@@ -1,0 +1,10 @@
+# E: a quick hop towards the cursor. Walls stop it.
+name = "Hop"
+cooldown = 10
+cost = { mana = 50 }
+targeting = "point"
+range = 4
+
+[[effects]]
+type = "dash"
+speed = 16

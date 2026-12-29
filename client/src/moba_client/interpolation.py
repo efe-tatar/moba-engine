@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from moba_shared.constants import TICK_RATE
 from moba_shared.geometry import Vec2
-from moba_shared.protocol import Snapshot, UnitState
+from moba_shared.protocol import EventState, ProjectileState, ResourceState, Snapshot, UnitState
 
 DELAY_TICKS = 3.0
 """About 100 ms at 30 Hz: hides one or two lost or late snapshots."""
@@ -24,6 +24,18 @@ class UnitView:
     team: int
     pos: Vec2
     facing: float
+    hero: int = 0
+    dead: bool = False
+    health: int = 1
+    max_health: int = 1
+    resources: tuple[ResourceState, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectileView:
+    id: int
+    visual: int
+    pos: Vec2
 
 
 class SnapshotBuffer:
@@ -32,12 +44,15 @@ class SnapshotBuffer:
         self.delay_ticks = delay_ticks
         self.render_tick: float | None = None
         self._snapshots: list[Snapshot] = []
+        self._events: dict[int, EventState] = {}
 
     @property
     def latest(self) -> Snapshot | None:
         return self._snapshots[-1] if self._snapshots else None
 
     def add(self, snapshot: Snapshot) -> None:
+        for event in snapshot.events:
+            self._events.setdefault(event.id, event)
         latest = self.latest
         if latest is not None and snapshot.tick <= latest.tick:
             return  # late or duplicate packet: we already have something newer
@@ -52,30 +67,81 @@ class SnapshotBuffer:
         target = latest.tick - self.delay_ticks
         if self.render_tick is None or abs(target - self.render_tick) > RESYNC_THRESHOLD:
             self.render_tick = target
-            return
-        self.render_tick += dt * self.tick_rate
-        self.render_tick += (target - self.render_tick) * min(1.0, dt * 2.0)
+        else:
+            self.render_tick += dt * self.tick_rate
+            self.render_tick += (target - self.render_tick) * min(1.0, dt * 2.0)
+        self._forget_old_events()
 
     def units(self) -> list[UnitView]:
         """Every unit as it should be drawn right now."""
-        if not self._snapshots or self.render_tick is None:
+        pair = self._bracket()
+        if pair is None:
             return []
+        before, after, alpha = pair
+        old = {u.id: u for u in before.units}
+        return [_blend(old[u.id], u, alpha) if u.id in old else _view(u) for u in after.units]
+
+    def projectiles(self) -> list[ProjectileView]:
+        pair = self._bracket()
+        if pair is None:
+            return []
+        before, after, alpha = pair
+        old = {p.id: p for p in before.projectiles}
+        return [
+            _blend_projectile(old[p.id], p, alpha) if p.id in old else _projectile(p)
+            for p in after.projectiles
+        ]
+
+    def events(self) -> list[tuple[EventState, float]]:
+        """Visual events showing right now, with their age in seconds."""
+        if self.render_tick is None:
+            return []
+        out: list[tuple[EventState, float]] = []
+        for event in self._events.values():
+            age = (self.render_tick - event.tick) / self.tick_rate
+            if 0 <= age < event.duration:
+                out.append((event, age))
+        return out
+
+    def _bracket(self) -> tuple[Snapshot, Snapshot, float] | None:
+        """The snapshots around the display time, and how far between them it is (0..1)."""
+        if not self._snapshots or self.render_tick is None:
+            return None
         t = self.render_tick
         after = next((s for s in self._snapshots if s.tick >= t), self._snapshots[-1])
         index = self._snapshots.index(after)
         if index == 0 or after.tick <= t:
-            return [_view(u) for u in after.units]
+            return after, after, 1.0
         before = self._snapshots[index - 1]
-        alpha = (t - before.tick) / (after.tick - before.tick)
-        old = {u.id: u for u in before.units}
-        return [_blend(old[u.id], u, alpha) if u.id in old else _view(u) for u in after.units]
+        return before, after, (t - before.tick) / (after.tick - before.tick)
+
+    def _forget_old_events(self) -> None:
+        assert self.render_tick is not None
+        horizon = self.render_tick - 10 * self.tick_rate
+        for eid in [
+            e.id for e in self._events.values() if e.tick + e.duration * self.tick_rate < horizon
+        ]:
+            del self._events[eid]
 
 
 def _view(u: UnitState) -> UnitView:
-    return UnitView(u.id, u.team, u.pos, u.facing)
+    return UnitView(
+        u.id, u.team, u.pos, u.facing, u.hero, u.dead, u.health, u.max_health, u.resources
+    )
 
 
 def _blend(a: UnitState, b: UnitState, alpha: float) -> UnitView:
+    if a.dead != b.dead:
+        return _view(b)  # died or respawned: do not slide across the map
     pos = a.pos + (b.pos - a.pos) * alpha
     turn = (b.facing - a.facing + math.pi) % math.tau - math.pi  # shortest way round
-    return UnitView(b.id, b.team, pos, a.facing + turn * alpha)
+    facing = a.facing + turn * alpha
+    return UnitView(b.id, b.team, pos, facing, b.hero, b.dead, b.health, b.max_health, b.resources)
+
+
+def _projectile(p: ProjectileState) -> ProjectileView:
+    return ProjectileView(p.id, p.visual, p.pos)
+
+
+def _blend_projectile(a: ProjectileState, b: ProjectileState, alpha: float) -> ProjectileView:
+    return ProjectileView(b.id, b.visual, a.pos + (b.pos - a.pos) * alpha)

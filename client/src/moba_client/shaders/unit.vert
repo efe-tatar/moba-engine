@@ -3,10 +3,10 @@ uniform mat4 u_view_proj;
 in vec3 in_pos;
 in vec3 in_normal;
 in mat4 i_model;
-in vec3 i_color;
+in vec4 i_color;  // rgb + emissive amount
 out vec3 v_world;
 out vec3 v_normal;
-out vec3 v_color;
+out vec4 v_color;
 
 void main() {
     vec4 world = i_model * vec4(in_pos, 1.0);
