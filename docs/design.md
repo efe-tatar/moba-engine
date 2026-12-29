@@ -48,7 +48,10 @@ tests/
 ## 3. World
 
 - **Flat 2D grid** for all game logic: movement, pathfinding (A*), collision, line of sight.
-- Units have **float positions** on the grid plane and a radius for collision.
+- **Coordinates:** 1 cell = 1 world unit. Cell `(x, y)` covers the square `[x, x+1) × [y, y+1)`. Row 0 of a layout is `y = 0`. Outside the grid counts as wall. The client maps `y` to 3D depth.
+- **Cell types:** `.` floor, `#` wall (blocks movement and sight), `~` void (blocks movement but not sight).
+- Units have **float positions** on the grid plane and a radius for collision (below 0.5, so they fit through 1-cell corridors).
+- **Pathfinding:** A* on the grid in 8 directions, without cutting past wall corners. The path is then shortened to straight segments the unit's circle can travel. A goal inside a wall moves to the nearest walkable cell. An unreachable goal is replaced by the closest point the unit can reach.
 - **Height is visual only**: blocks, steps and decorations exist only in the client's meshes.
 - Graphics are blocky and Minecraft-like, with textured cubes.
 - The map file contains:
