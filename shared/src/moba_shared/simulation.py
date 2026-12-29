@@ -68,6 +68,7 @@ class Simulation:
         unit.dead = False
         unit.pos = pos
         unit.health = unit.max_health
+        unit.path.clear()
         for pool in unit.pools:
             pool.value = pool.start
 
@@ -130,6 +131,8 @@ class Simulation:
                 continue
             if combat.update_dash(self, unit):
                 continue
+            if unit.stunned(self.time):
+                continue  # keeps its orders and carries on once the stun ends
             combat.update_attack(self, unit)
             if unit.windup_until is None:
                 self._move(unit)
@@ -165,7 +168,7 @@ class Simulation:
                 combat.cast(self, unit, slot, target)
 
     def _move(self, unit: Unit) -> None:
-        budget = unit.speed * self.dt
+        budget = unit.current_speed() * self.dt
         while budget > 0 and unit.path:
             target = unit.path[0]
             to_target = target - unit.pos

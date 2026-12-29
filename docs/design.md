@@ -99,6 +99,12 @@ Resources are generic. A **resource type** (`data/resources/*.toml`) has a name 
 | `delay` | Waits, optionally shows a warning circle, then runs its effects. |
 | `damage` | Instant damage. |
 | `damage_over_time` | Total damage spread over a duration (burning...). |
+| `pull` | Drags the target to the caster's side. The target can't act while being dragged, and its move order is cancelled. |
+| `speed` | Multiplies movement speed for a while (`multiplier` above 1 is faster, below 1 is slower). |
+| `stun` | The target can't move, attack or cast for a while. It keeps its orders and carries on afterwards. |
+| `empower_attack` | The next basic attack within `duration` also runs `effects` on its target. It can make the attack available right away (`reset`). |
+
+**Who an effect applies to:** inside `on_hit` or `area`, effects hit the unit concerned. At the top level of an ability, status effects (`speed`, `stun`, `empower_attack`) apply to the caster, and damage needs a target. Chains such as "fast, then slow" use `delay`.
 
 Data files are checked strictly: unknown keys, wrong types and references to missing abilities or resources are errors that name the file and the place.
 
@@ -107,8 +113,8 @@ Data files are checked strictly: unknown keys, wrong types and references to mis
 | Hero | Id | Style | Status |
 |---|---|---|---|
 | **Yusuf** | `yusuf` | Fire drake pup, ranged. Q Fire Spit (projectile + burn), W Scorch (cone), E Hop (dash), R Ember Rain (delayed area). | Playable |
-| **Hooker** | `hooker` | Heavy steam robot, melee. Q hook that pulls, W speed boost then a slow, E next attack stuns, R shockwave around itself. | Next (needs pull, buffs, stun, attack modifiers) |
-| **Zalim Büşra** | `zalim_busra` | Mid-range mage with a controllable orb; her abilities act where the orb is. | After Hooker (needs the orb, shields, allies) |
+| **Hooker** | `hooker` | Heavy steam robot, melee. Q Hook (projectile + pull), W Overdrive (speed boost, then a slow), E Power Punch (next attack: bonus damage + stun), R Shockwave (damage + slow around himself). | Playable |
+| **Zalim Büşra** | `zalim_busra` | Mid-range mage with a controllable orb; her abilities act where the orb is. | Next (needs the orb, shields, allies) |
 
 ---
 

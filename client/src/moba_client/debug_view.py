@@ -11,6 +11,7 @@ from pathlib import Path
 
 from moba_client.connection import Connection
 from moba_shared.constants import DEFAULT_PORT
+from moba_shared.effects import Visual
 from moba_shared.geometry import Vec2
 from moba_shared.grid import Cell
 from moba_shared.map_data import MapData
@@ -90,6 +91,10 @@ class DebugClient:
             )
         for p in self.conn.session.snapshots.projectiles():
             px, py = p.pos.x * CELL_PX, p.pos.y * CELL_PX
+            owner = next((u for u in self.conn.session.snapshots.units() if u.id == p.owner), None)
+            if p.visual == Visual.HOOK and owner is not None:
+                ox, oy = owner.pos.x * CELL_PX, owner.pos.y * CELL_PX
+                self.canvas.create_line(ox, oy, px, py, fill="#999", dash=(3, 2), tags="dynamic")
             self.canvas.create_oval(px - 4, py - 4, px + 4, py + 4, fill="#fa3", tags="dynamic")
         hint = " | right-click: move/attack, S: stop" if self.conn.map else ""
         self.status.config(text=self.conn.status_text() + hint)

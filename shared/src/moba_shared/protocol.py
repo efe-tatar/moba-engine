@@ -18,7 +18,7 @@ MAX_PACKET_SIZE = 1200
 _HEADER = struct.Struct("<4sB")
 _UNIT_STATE = struct.Struct("<IHBBfffHHB")
 _RESOURCE_STATE = struct.Struct("<BHH")
-_PROJECTILE_STATE = struct.Struct("<IBff")
+_PROJECTILE_STATE = struct.Struct("<IIBff")
 _EVENT_STATE = struct.Struct("<IIBBffffff")
 _ABILITY_STATE = struct.Struct("<Hff")
 
@@ -123,8 +123,13 @@ class ResourceState:
     max: int
 
 
+# UnitState.flags bits
 UNIT_DEAD = 1
-"""UnitState.flags bit."""
+UNIT_STUNNED = 2
+UNIT_SLOWED = 4
+UNIT_HASTED = 8
+UNIT_EMPOWERED = 16
+"""Next basic attack is empowered."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +154,8 @@ class UnitState:
 @dataclass(frozen=True, slots=True)
 class ProjectileState:
     id: int
+    owner: int
+    """Unit that launched it (for drawing things like a hook's chain)."""
     visual: int
     pos: Vec2
 
@@ -311,7 +318,7 @@ def _write_snapshot(w: _Writer, msg: Snapshot) -> None:
             w.raw(_RESOURCE_STATE.pack(r.resource, r.value, r.max))
     w.u16(len(msg.projectiles))
     for p in msg.projectiles:
-        w.raw(_PROJECTILE_STATE.pack(p.id, p.visual, p.pos.x, p.pos.y))
+        w.raw(_PROJECTILE_STATE.pack(p.id, p.owner, p.visual, p.pos.x, p.pos.y))
     w.u8(len(msg.events))
     for e in msg.events:
         w.raw(
@@ -378,8 +385,8 @@ class _Reader:
         return ResourceState(int(res), int(value), int(maximum))
 
     def projectile_state(self) -> ProjectileState:
-        pid, visual, x, y = self._unpack(_PROJECTILE_STATE)
-        return ProjectileState(int(pid), int(visual), self._vec(x, y))
+        pid, owner, visual, x, y = self._unpack(_PROJECTILE_STATE)
+        return ProjectileState(int(pid), int(owner), int(visual), self._vec(x, y))
 
     def event_state(self) -> EventState:
         eid, tick, kind, visual, x, y, *rest = self._unpack(_EVENT_STATE)

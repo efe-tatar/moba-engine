@@ -189,7 +189,7 @@ def test_unknown_hero_falls_back_to_a_default(server: GameServer) -> None:
 
 def test_huge_snapshots_drop_effects_instead_of_failing() -> None:
     units = tuple(UnitState(i, 0, 0, 0, Vec2(0, 0), 0, 1, 1) for i in range(30))
-    projectiles = tuple(ProjectileState(i, 1, Vec2(0, 0)) for i in range(60))
+    projectiles = tuple(ProjectileState(i, 1, 1, Vec2(0, 0)) for i in range(60))
     snapshot = Snapshot(1, 0, units, projectiles)
     decoded = decode(_encode_snapshot(snapshot))
     assert isinstance(decoded, Snapshot)

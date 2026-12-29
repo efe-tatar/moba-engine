@@ -1,0 +1,20 @@
+# R: slams the ground: damages and slows everyone around.
+name = "Shockwave"
+cooldown = 50
+cost = { mana = 100 }
+targeting = "self"
+
+[[effects]]
+type = "area"
+at = "caster"
+radius = 3
+visual = "shockwave"
+
+  [[effects.effects]]
+  type = "damage"
+  amount = 150
+
+  [[effects.effects]]
+  type = "speed"
+  multiplier = 0.6
+  duration = 1.5

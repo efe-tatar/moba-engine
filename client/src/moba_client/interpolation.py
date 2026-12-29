@@ -26,6 +26,8 @@ class UnitView:
     facing: float
     hero: int = 0
     dead: bool = False
+    flags: int = 0
+    """UNIT_* bits from the protocol (stunned, slowed...)."""
     health: int = 1
     max_health: int = 1
     resources: tuple[ResourceState, ...] = ()
@@ -34,6 +36,7 @@ class UnitView:
 @dataclass(frozen=True, slots=True)
 class ProjectileView:
     id: int
+    owner: int
     visual: int
     pos: Vec2
 
@@ -125,9 +128,7 @@ class SnapshotBuffer:
 
 
 def _view(u: UnitState) -> UnitView:
-    return UnitView(
-        u.id, u.team, u.pos, u.facing, u.hero, u.dead, u.health, u.max_health, u.resources
-    )
+    return _view_at(u, u.pos, u.facing)
 
 
 def _blend(a: UnitState, b: UnitState, alpha: float) -> UnitView:
@@ -136,12 +137,27 @@ def _blend(a: UnitState, b: UnitState, alpha: float) -> UnitView:
     pos = a.pos + (b.pos - a.pos) * alpha
     turn = (b.facing - a.facing + math.pi) % math.tau - math.pi  # shortest way round
     facing = a.facing + turn * alpha
-    return UnitView(b.id, b.team, pos, facing, b.hero, b.dead, b.health, b.max_health, b.resources)
+    return _view_at(b, pos, facing)
+
+
+def _view_at(u: UnitState, pos: Vec2, facing: float) -> UnitView:
+    return UnitView(
+        id=u.id,
+        team=u.team,
+        pos=pos,
+        facing=facing,
+        hero=u.hero,
+        dead=u.dead,
+        flags=u.flags,
+        health=u.health,
+        max_health=u.max_health,
+        resources=u.resources,
+    )
 
 
 def _projectile(p: ProjectileState) -> ProjectileView:
-    return ProjectileView(p.id, p.visual, p.pos)
+    return ProjectileView(p.id, p.owner, p.visual, p.pos)
 
 
 def _blend_projectile(a: ProjectileState, b: ProjectileState, alpha: float) -> ProjectileView:
-    return ProjectileView(b.id, b.visual, a.pos + (b.pos - a.pos) * alpha)
+    return ProjectileView(b.id, b.owner, b.visual, a.pos + (b.pos - a.pos) * alpha)

@@ -34,6 +34,20 @@ class DamageOverTimeStatus:
 
 
 @dataclass(slots=True)
+class SpeedStatus:
+    multiplier: float
+    until: float
+
+
+@dataclass(slots=True)
+class AttackModifier:
+    """Extra effects for the next basic attack."""
+
+    until: float
+    effects: tuple[Effect, ...]
+
+
+@dataclass(slots=True)
 class Unit:
     id: int
     team: int
@@ -65,9 +79,23 @@ class Unit:
     repath_at: float = 0.0
     dash_to: Vec2 | None = None
     dash_speed: float = 0.0
+    forced: bool = False
+    """The current dash is not the unit's own (it is being pulled)."""
+    speed_changes: list[SpeedStatus] = field(default_factory=list[SpeedStatus])
+    stunned_until: float = 0.0
+    empowered: AttackModifier | None = None
 
     def pool(self, resource: str) -> Pool | None:
         return next((p for p in self.pools if p.resource == resource), None)
+
+    def current_speed(self) -> float:
+        speed = self.speed
+        for change in self.speed_changes:
+            speed *= change.multiplier
+        return speed
+
+    def stunned(self, now: float) -> bool:
+        return now < self.stunned_until
 
 
 @dataclass(slots=True)
@@ -87,6 +115,7 @@ class LiveProjectile:
     homing_target: int | None = None
     """Basic attacks follow their target and always hit (unless it dies first)."""
     hit: set[int] = field(default_factory=set[int])
+    """Units already hit (piercing projectiles hit each unit once)."""
 
 
 class EventKind(IntEnum):

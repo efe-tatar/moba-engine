@@ -132,7 +132,7 @@ def test_renderer_draws_a_frame() -> None:
         unit = UnitView(1, 0, Vec2(0.5, 0.5), 0.0)
         renderer.hero_ids = ("yusuf",)
         units = [unit, UnitView(2, 1, Vec2(2.5, 2.5), 1.0, hero=1)]
-        projectiles = [ProjectileView(3, 1, Vec2(1.5, 1.5))]
+        projectiles = [ProjectileView(3, 2, 1, Vec2(1.5, 1.5))]
         decals = [
             Decal(0.5, 0.5, 0.5, (1, 1, 1), 1.0),
             Decal(1.5, 1.5, 2.0, (1, 0.5, 0), 0.6, 0.1, 0.6, 0.3, 0.6),

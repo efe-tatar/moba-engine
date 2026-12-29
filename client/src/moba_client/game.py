@@ -104,6 +104,7 @@ class GameClient:
             if age < 1.0:
                 radius = 0.45 - 0.25 * age
                 decals.append(Decal(pos.x, pos.y, radius, (0.55, 1.0, 0.45), 1.0 - age, 0.3))
+        decals += hud.status_decals(self._units)
         decals += hud.event_decals(snapshots.events())
 
         self.renderer.draw(self.camera, self._units, snapshots.projectiles(), decals, dt)

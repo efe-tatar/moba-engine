@@ -15,6 +15,10 @@ from moba_shared.geometry import Vec2
 from moba_shared.map_data import MapData
 from moba_shared.protocol import (
     UNIT_DEAD,
+    UNIT_EMPOWERED,
+    UNIT_HASTED,
+    UNIT_SLOWED,
+    UNIT_STUNNED,
     AbilityState,
     AttackOrder,
     CastOrder,
@@ -112,7 +116,7 @@ class GameServer:
 
         units = tuple(self._unit_state(u) for u in self.sim.units.values())
         projectiles = tuple(
-            ProjectileState(p.id, p.visual, p.pos) for p in self.sim.projectiles.values()
+            ProjectileState(p.id, p.owner, p.visual, p.pos) for p in self.sim.projectiles.values()
         )
         events = tuple(
             EventState(
@@ -224,9 +228,23 @@ class GameServer:
             if p.resource in self.data.resources
         )
         return UnitState(
-            u.id, u.team, hero, UNIT_DEAD if u.dead else 0, u.pos, u.facing,
+            u.id, u.team, hero, self._flags(u), u.pos, u.facing,
             math.ceil(u.health), math.ceil(u.max_health), resources,
         )  # fmt: skip
+
+    def _flags(self, u: Unit) -> int:
+        if u.dead:
+            return UNIT_DEAD
+        flags = 0
+        if u.stunned(self.sim.time):
+            flags |= UNIT_STUNNED
+        if any(s.multiplier < 1 for s in u.speed_changes):
+            flags |= UNIT_SLOWED
+        if any(s.multiplier > 1 for s in u.speed_changes):
+            flags |= UNIT_HASTED
+        if u.empowered is not None:
+            flags |= UNIT_EMPOWERED
+        return flags
 
     def _me(self, client: Client) -> SelfState:
         unit = self.sim.units.get(client.unit_id)

@@ -14,15 +14,21 @@ from moba_shared.effects import (
     Dash,
     Delay,
     Effect,
+    EmpowerAttack,
     Projectile,
+    Pull,
+    SpeedChange,
+    Stun,
     Visual,
 )
 from moba_shared.geometry import Vec2
 from moba_shared.grid import Cell
 from moba_shared.units import (
+    AttackModifier,
     DamageOverTimeStatus,
     EventKind,
     LiveProjectile,
+    SpeedStatus,
     Unit,
 )
 
@@ -34,6 +40,8 @@ ATTACK_LEASH = 0.5
 REPATH_INTERVAL = 0.25
 PROJECTILE_STEP = 0.2
 """Projectiles move in steps of at most this many cells, so they cannot skip a unit."""
+PULL_GAP = 0.15
+"""Space left between a pulled unit and the one pulling it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +61,9 @@ class CastContext:
 
 def cast(sim: "Simulation", unit: Unit, slot_index: int, target: Vec2) -> bool:
     """Try to cast the ability in a slot. Returns False if it is not possible now."""
-    if unit.dead or unit.dash_to is not None or not 0 <= slot_index < len(unit.slots):
+    if unit.dead or unit.dash_to is not None or unit.stunned(sim.time):
+        return False
+    if not 0 <= slot_index < len(unit.slots):
         return False
     slot = unit.slots[slot_index]
     ability = sim.data.abilities.get(slot.ability) if sim.data else None
@@ -90,15 +100,10 @@ def run_effects(sim: "Simulation", effects: tuple[Effect, ...], ctx: CastContext
 
 def run_effect(sim: "Simulation", effect: Effect, ctx: CastContext) -> None:
     match effect:
-        case Damage(amount=amount):
-            target = sim.living(ctx.target)
+        case Damage() | DamageOverTime():
+            target = sim.living(ctx.target)  # never falls back to the caster
             if target is not None:
-                damage(sim, target, amount, ctx.caster)
-        case DamageOverTime(amount=amount, duration=duration):
-            target = sim.living(ctx.target)
-            if target is not None:
-                status = DamageOverTimeStatus(amount / duration, sim.time + duration, ctx.caster)
-                target.dots.append(status)
+                _hurt(sim, target, effect, ctx.caster)
         case Projectile():
             sim.add_projectile(
                 LiveProjectile(
@@ -123,6 +128,12 @@ def run_effect(sim: "Simulation", effect: Effect, ctx: CastContext) -> None:
                 caster.dash_to = ctx.target_point
                 caster.dash_speed = speed
                 caster.windup_until = None
+        case Pull(speed=speed):
+            _pull(sim, ctx, speed)
+        case SpeedChange() | Stun() | EmpowerAttack():
+            target = _status_target(sim, ctx)
+            if target is not None:
+                _apply_status(sim, target, effect)
         case Delay():
             sim.schedule(sim.time + effect.seconds, effect.effects, ctx)
             if effect.warning_radius > 0:
@@ -130,6 +141,54 @@ def run_effect(sim: "Simulation", effect: Effect, ctx: CastContext) -> None:
                     EventKind.WARNING, Visual.NONE, ctx.target_point,
                     effect.warning_radius, 0.0, math.tau, effect.seconds,
                 )  # fmt: skip
+
+
+def _hurt(sim: "Simulation", target: Unit, effect: Damage | DamageOverTime, source: int) -> None:
+    match effect:
+        case Damage(amount=amount):
+            damage(sim, target, amount, source)
+        case DamageOverTime(amount=amount, duration=duration):
+            status = DamageOverTimeStatus(amount / duration, sim.time + duration, source)
+            target.dots.append(status)
+
+
+def _apply_status(
+    sim: "Simulation", target: Unit, effect: SpeedChange | Stun | EmpowerAttack
+) -> None:
+    match effect:
+        case SpeedChange(multiplier=multiplier, duration=duration):
+            target.speed_changes.append(SpeedStatus(multiplier, sim.time + duration))
+        case Stun(duration=duration):
+            target.stunned_until = max(target.stunned_until, sim.time + duration)
+            target.windup_until = None
+            if not target.forced:
+                target.dash_to = None
+        case EmpowerAttack():
+            target.empowered = AttackModifier(sim.time + effect.duration, effect.effects)
+            if effect.reset:
+                target.attack_ready_at = min(target.attack_ready_at, sim.time)
+
+
+def _status_target(sim: "Simulation", ctx: CastContext) -> Unit | None:
+    """The unit an effect is aimed at, else the caster."""
+    return sim.living(ctx.target if ctx.target is not None else ctx.caster)
+
+
+def _pull(sim: "Simulation", ctx: CastContext, speed: float) -> None:
+    target, caster = sim.living(ctx.target), sim.living(ctx.caster)
+    if target is None or caster is None or target is caster:
+        return
+    offset = target.pos - caster.pos
+    distance = offset.length()
+    gap = caster.radius + target.radius + PULL_GAP
+    if distance <= gap:
+        return
+    target.dash_to = caster.pos + offset * (gap / distance)
+    target.dash_speed = speed
+    target.forced = True
+    target.path.clear()
+    target.move_goal = None
+    target.windup_until = None
 
 
 def _run_area(sim: "Simulation", area: Area, ctx: CastContext) -> None:
@@ -181,7 +240,11 @@ def kill(sim: "Simulation", unit: Unit, killer: int) -> None:
     unit.attack_target = None
     unit.windup_until = None
     unit.dash_to = None
+    unit.forced = False
     unit.dots.clear()
+    unit.speed_changes.clear()
+    unit.stunned_until = 0.0
+    unit.empowered = None
     sim.deaths.append((unit.id, killer))
 
 
@@ -195,6 +258,9 @@ def update_statuses(sim: "Simulation", unit: Unit) -> None:
         if unit.dead:
             return
     unit.dots = [d for d in unit.dots if d.until > sim.time]
+    unit.speed_changes = [s for s in unit.speed_changes if s.until > sim.time]
+    if unit.empowered is not None and unit.empowered.until <= sim.time:
+        unit.empowered = None
 
 
 # --- Basic attacks ------------------------------------------------------------------------
@@ -240,8 +306,14 @@ def update_attack(sim: "Simulation", unit: Unit) -> None:
 def _release_attack(sim: "Simulation", unit: Unit, target: Unit) -> None:
     attack = unit.attack
     assert attack is not None
+    extra: tuple[Effect, ...] = ()
+    if unit.empowered is not None:
+        extra = unit.empowered.effects
+        unit.empowered = None
     if attack.projectile_speed is None:
         damage(sim, target, attack.damage, unit.id)
+        ctx = CastContext(unit.id, unit.team, unit.pos, target.pos, Vec2.from_angle(unit.facing))
+        run_effects(sim, extra, replace(ctx, target=target.id))
         return
     sim.add_projectile(
         LiveProjectile(
@@ -255,7 +327,7 @@ def _release_attack(sim: "Simulation", unit: Unit, target: Unit) -> None:
             remaining=math.inf,
             pierce=False,
             visual=attack.visual,
-            on_hit=(Damage(attack.damage),),
+            on_hit=(Damage(attack.damage), *extra),
             homing_target=target.id,
         )
     )
@@ -284,6 +356,7 @@ def update_dash(sim: "Simulation", unit: Unit) -> bool:
     else:
         return True
     unit.dash_to = None
+    unit.forced = False
     if unit.move_goal is not None:
         unit.path = sim.path_for(unit, unit.move_goal)
     return False

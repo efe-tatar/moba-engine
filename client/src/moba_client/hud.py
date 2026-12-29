@@ -7,7 +7,13 @@ from moba_client.render.camera import Camera
 from moba_client.render.renderer import RGBA, Decal, Rect
 from moba_shared.effects import Visual
 from moba_shared.game_data import GameData
-from moba_shared.protocol import EventState, SelfState
+from moba_shared.protocol import (
+    UNIT_EMPOWERED,
+    UNIT_HASTED,
+    UNIT_SLOWED,
+    EventState,
+    SelfState,
+)
 from moba_shared.units import EventKind
 
 BAR_W, BAR_H, RES_H = 64.0, 7.0, 4.0
@@ -19,7 +25,14 @@ ENEMY_HEALTH: RGBA = (0.90, 0.25, 0.22, 1.0)
 EVENT_COLORS: dict[int, tuple[float, float, float]] = {
     Visual.FLAME: (1.0, 0.55, 0.12),
     Visual.EMBER: (1.0, 0.35, 0.10),
+    Visual.SHOCKWAVE: (0.75, 0.88, 1.0),
 }
+STATUS_RINGS: tuple[tuple[int, float, tuple[float, float, float]], ...] = (
+    (UNIT_SLOWED, 0.62, (0.35, 0.55, 1.0)),
+    (UNIT_HASTED, 0.70, (1.0, 1.0, 0.75)),
+    (UNIT_EMPOWERED, 0.48, (1.0, 0.55, 0.15)),
+)
+"""flag, ring radius, colour"""
 
 
 def hex_color(text: str, alpha: float = 1.0) -> RGBA:
@@ -84,6 +97,18 @@ def death_overlay(me: SelfState, w: int, h: int, respawn_total: float) -> list[R
         Rect(x - 2, y - 2, bar_w + 4, 14, BACKGROUND),
         Rect(x, y, bar_w * max(0.0, min(1.0, progress)), 10, (0.85, 0.85, 0.90, 1.0)),
     ]
+
+
+def status_decals(units: list[UnitView]) -> list[Decal]:
+    """Rings at the feet of slowed, hasted and empowered units."""
+    decals: list[Decal] = []
+    for u in units:
+        if u.dead:
+            continue
+        for flag, radius, color in STATUS_RINGS:
+            if u.flags & flag:
+                decals.append(Decal(u.pos.x, u.pos.y, radius, color, 0.8, 0.12))
+    return decals
 
 
 def event_decals(events: list[tuple[EventState, float]]) -> list[Decal]:

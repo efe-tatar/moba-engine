@@ -21,7 +21,7 @@ class Part:
     swing: float
     """How much of the walk swing this part follows (sign = phase)."""
     color: str
-    """Colour role: 'team', 'team_dark', 'light', 'dark' or 'eyes'."""
+    """Colour role: 'team', 'team_dark', 'light', 'dark', 'metal', 'eyes' or 'glow'."""
 
 
 HUMANOID = (
@@ -56,12 +56,28 @@ DRAKE = (  # Yusuf: a dog-like fire drake on four legs
     Part((0.10, 0.12, 0.12), (-0.66, 0.50, 0.0), 0.0, 0.0, "light"),  # tail tip
 )
 
-MODELS: dict[str, tuple[Part, ...]] = {"yusuf": DRAKE}
+ROBOT = (  # Hooker: heavy steam robot with a hook arm
+    Part((0.20, 0.44, 0.20), (0.0, 0.22, -0.13), 0.44, 1.0, "metal"),
+    Part((0.20, 0.44, 0.20), (0.0, 0.22, 0.13), 0.44, -1.0, "metal"),
+    Part((0.36, 0.50, 0.56), (0.0, 0.70, 0.0), 0.0, 0.0, "team"),
+    Part((0.38, 0.10, 0.58), (0.0, 0.48, 0.0), 0.0, 0.0, "dark"),  # belt
+    Part((0.26, 0.24, 0.30), (0.02, 1.07, 0.0), 0.0, 0.0, "metal"),  # head
+    Part((0.02, 0.06, 0.22), (0.155, 1.09, 0.0), 0.0, 0.0, "glow"),  # visor
+    Part((0.10, 0.26, 0.10), (-0.14, 1.12, 0.17), 0.0, 0.0, "dark"),  # chimney
+    Part((0.16, 0.46, 0.16), (0.0, 0.66, -0.36), 0.88, -0.8, "metal"),  # left arm
+    Part((0.22, 0.48, 0.22), (0.0, 0.64, 0.39), 0.88, 0.8, "team_dark"),  # hook arm
+    Part((0.26, 0.08, 0.08), (0.08, 0.36, 0.39), 0.88, 0.8, "dark"),  # the hook
+    Part((0.08, 0.16, 0.08), (0.19, 0.42, 0.39), 0.88, 0.8, "dark"),
+)
+
+MODELS: dict[str, tuple[Part, ...]] = {"yusuf": DRAKE, "hooker": ROBOT}
 MAX_PARTS = max(len(m) for m in (*MODELS.values(), HUMANOID))
 
 LIGHT: Color = (0.93, 0.80, 0.62)
 DARK: Color = (0.22, 0.22, 0.30)
 EYES: Color = (0.10, 0.08, 0.12)
+METAL: Color = (0.62, 0.64, 0.68)
+GLOW: Color = (1.0, 0.85, 0.35)
 MAX_SWING = math.radians(35)
 
 
@@ -69,18 +85,26 @@ def model_for(hero: str | None) -> tuple[Part, ...]:
     return MODELS.get(hero or "", HUMANOID)
 
 
+def part_emissive(part: Part) -> float:
+    """1 for parts that glow (ignore lighting)."""
+    return 1.0 if part.color == "glow" else 0.0
+
+
+FIXED_COLORS: dict[str, Color] = {
+    "light": LIGHT,
+    "dark": DARK,
+    "eyes": EYES,
+    "metal": METAL,
+    "glow": GLOW,
+}
+
+
 def part_color(part: Part, team_color: Color) -> Color:
-    match part.color:
-        case "team":
-            return team_color
-        case "team_dark":
-            return (team_color[0] * 0.72, team_color[1] * 0.72, team_color[2] * 0.72)
-        case "light":
-            return LIGHT
-        case "eyes":
-            return EYES
-        case _:
-            return DARK
+    if part.color == "team":
+        return team_color
+    if part.color == "team_dark":
+        return (team_color[0] * 0.72, team_color[1] * 0.72, team_color[2] * 0.72)
+    return FIXED_COLORS.get(part.color, DARK)
 
 
 def pose(

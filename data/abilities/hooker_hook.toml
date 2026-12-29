@@ -1,0 +1,21 @@
+# Q: throws a hook that drags the first enemy hit to Hooker.
+name = "Hook"
+cooldown = 14
+cost = { mana = 80 }
+targeting = "direction"
+range = 9
+
+[[effects]]
+type = "projectile"
+speed = 18
+radius = 0.32
+range = 9
+visual = "hook"
+
+  [[effects.on_hit]]
+  type = "damage"
+  amount = 80
+
+  [[effects.on_hit]]
+  type = "pull"
+  speed = 20

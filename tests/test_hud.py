@@ -14,7 +14,7 @@ MANA = DATA.resource_ids.index("mana")
 
 def yusuf(unit_id: int, health: int = 600, mana: int = 400, dead: bool = False) -> UnitView:
     resources = (ResourceState(MANA, mana, 400),)
-    return UnitView(unit_id, 1, Vec2(5, 5), 0, 1, dead, health, 600, resources)
+    return UnitView(unit_id, 1, Vec2(5, 5), 0, 1, dead, 0, health, 600, resources)
 
 
 def test_bars_for_living_units_only() -> None:

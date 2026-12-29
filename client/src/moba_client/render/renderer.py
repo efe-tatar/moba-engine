@@ -11,11 +11,20 @@ from pyglm import glm
 
 from moba_client.interpolation import ProjectileView, UnitView
 from moba_client.render.camera import Camera
-from moba_client.render.hero_model import MAX_PARTS, WalkAnimator, model_for, part_color, pose
+from moba_client.render.hero_model import (
+    MAX_PARTS,
+    WalkAnimator,
+    model_for,
+    part_color,
+    part_emissive,
+    pose,
+)
 from moba_client.render.textures import build_atlas
 from moba_client.render.voxels import FACES, build_terrain
 from moba_shared.effects import Visual
+from moba_shared.geometry import Vec2
 from moba_shared.grid import Grid
+from moba_shared.protocol import UNIT_STUNNED
 
 FOG_COLOR = (0.52, 0.57, 0.64)
 SUN_DIR = glm.normalize(glm.vec3(0.45, 1.0, 0.3))
@@ -31,7 +40,11 @@ MAX_RECTS = 512
 PROJECTILE_LOOKS: dict[int, tuple[float, tuple[float, float, float]]] = {
     Visual.FIREBALL: (0.20, (1.0, 0.55, 0.15)),
     Visual.FIRE_SPIT: (0.32, (1.0, 0.78, 0.25)),
+    Visual.HOOK: (0.30, (0.55, 0.57, 0.62)),
 }
+CHAIN_LINK_SPACING = 0.3
+STUN_STARS = 3
+STUN_HEIGHT = 1.5
 """Visual -> (cube size, colour) for projectiles."""
 
 type RGBA = tuple[float, float, float, float]
@@ -209,12 +222,23 @@ class Renderer:
                 parts, pose(parts, u.pos.x, u.pos.y, u.facing, swing), strict=True
             ):
                 data += matrix.to_bytes()
-                data += struct.pack("4f", *part_color(part, color), 0.0)
+                data += struct.pack("4f", *part_color(part, color), part_emissive(part))
                 count += 1
+            if u.flags & UNIT_STUNNED:
+                count += self._stun_stars(data, u)
+        positions = {u.id: u.pos for u in units if not u.dead}
         for p in projectiles:
-            if count >= MAX_INSTANCES:
+            if count >= MAX_INSTANCES - 64:
                 break
+            if p.visual == Visual.HOOK and p.owner in positions:
+                count += self._chain(data, positions[p.owner], p.pos)
             size, color = PROJECTILE_LOOKS.get(p.visual, (0.2, (1.0, 1.0, 1.0)))
+            if p.visual == Visual.HOOK:  # a hook does not spin: it points where it flies
+                m = glm.translate(glm.vec3(p.pos.x, 0.6, p.pos.y))
+                data += glm.scale(m, glm.vec3(size, size * 0.5, size)).to_bytes()
+                data += struct.pack("4f", *color, 0.0)
+                count += 1
+                continue
             spin = self._time * 9.0 + p.id
             m = glm.translate(glm.vec3(p.pos.x, 0.6, p.pos.y))
             m = glm.rotate(m, spin, glm.normalize(glm.vec3(1.0, 1.0, 0.3)))
@@ -224,6 +248,27 @@ class Renderer:
         if count:
             self._instances.write(bytes(data))
             self._unit_vao.render(instances=count)
+
+    def _chain(self, data: bytearray, start: Vec2, end: Vec2) -> int:
+        """Small links from the thrower to its hook."""
+        length = start.distance_to(end)
+        links = min(48, int(length / CHAIN_LINK_SPACING))
+        for i in range(1, links):
+            p = start + (end - start) * (i / links)
+            m = glm.translate(glm.vec3(p.x, 0.6, p.y))
+            data += glm.scale(m, glm.vec3(0.08)).to_bytes()
+            data += struct.pack("4f", 0.35, 0.36, 0.40, 0.0)
+        return max(0, links - 1)
+
+    def _stun_stars(self, data: bytearray, u: UnitView) -> int:
+        for i in range(STUN_STARS):
+            angle = self._time * 4.0 + i * math.tau / STUN_STARS
+            x, z = u.pos.x + math.cos(angle) * 0.3, u.pos.y + math.sin(angle) * 0.3
+            m = glm.translate(glm.vec3(x, STUN_HEIGHT, z))
+            m = glm.rotate(m, self._time * 6.0, glm.vec3(0.0, 1.0, 0.0))
+            data += glm.scale(m, glm.vec3(0.11)).to_bytes()
+            data += struct.pack("4f", 1.0, 0.9, 0.3, 1.0)
+        return STUN_STARS
 
     def _program(self, name: str) -> moderngl.Program:
         return self.ctx.program(

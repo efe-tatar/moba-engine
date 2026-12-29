@@ -27,6 +27,8 @@ class Visual(IntEnum):
     FIRE_SPIT = 2
     FLAME = 3
     EMBER = 4
+    HOOK = 5
+    SHOCKWAVE = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,9 +80,57 @@ class Delay:
     effects: "tuple[Effect, ...]"
 
 
-type Effect = Damage | DamageOverTime | Projectile | Area | Dash | Delay
+@dataclass(frozen=True, slots=True)
+class Pull:
+    """Drags the target to the caster's side."""
 
-EFFECT_TYPES = ("damage", "damage_over_time", "projectile", "area", "dash", "delay")
+    speed: float
+
+
+@dataclass(frozen=True, slots=True)
+class SpeedChange:
+    """Multiplies movement speed for a while (above 1: faster, below 1: slower)."""
+
+    multiplier: float
+    duration: float
+
+
+@dataclass(frozen=True, slots=True)
+class Stun:
+    """The target cannot move, attack or cast for a while."""
+
+    duration: float
+
+
+@dataclass(frozen=True, slots=True)
+class EmpowerAttack:
+    """The caster's next basic attack (within `duration`) also runs `effects` on its target."""
+
+    duration: float
+    reset: bool
+    """Makes the next attack available right away."""
+    effects: "tuple[Effect, ...]"
+
+
+type Effect = (
+    Damage
+    | DamageOverTime
+    | Projectile
+    | Area
+    | Dash
+    | Delay
+    | Pull
+    | SpeedChange
+    | Stun
+    | EmpowerAttack
+)
+
+EFFECT_TYPES = (
+    "damage", "damage_over_time", "projectile", "area", "dash", "delay", "pull", "speed",
+    "stun", "empower_attack",
+)  # fmt: skip
+"""Status effects (speed, stun, empower_attack...) apply to the unit an effect is aimed at:
+the unit hit inside `on_hit` or `area` effects, otherwise the caster."""
 
 
 def parse_effects(tables: list[Table]) -> tuple[Effect, ...]:
@@ -119,6 +169,19 @@ def parse_effect(t: Table) -> Effect:
             )
         case "dash":
             effect = Dash(t.number("speed", minimum=0.1))
+        case "pull":
+            effect = Pull(t.number("speed", minimum=0.1))
+        case "speed":
+            multiplier = t.number("multiplier", minimum=0)
+            effect = SpeedChange(multiplier, t.number("duration", minimum=0.01))
+        case "stun":
+            effect = Stun(t.number("duration", minimum=0.01))
+        case "empower_attack":
+            effect = EmpowerAttack(
+                duration=t.number("duration", minimum=0.01),
+                reset=t.boolean("reset", True),
+                effects=parse_effects(t.tables("effects")),
+            )
         case _:  # "delay"
             effect = Delay(
                 seconds=t.number("seconds", minimum=0),
