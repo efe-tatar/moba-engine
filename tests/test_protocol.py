@@ -24,6 +24,8 @@ from moba_shared.protocol import (
     ProtocolError,
     ResourceState,
     SelfState,
+    ServerInfo,
+    ServerQuery,
     Snapshot,
     StopOrder,
     UnitState,
@@ -61,6 +63,8 @@ MESSAGES: list[Message] = [
         SelfState((AbilityState(2, 1.5, 5.0), AbilityState(0, 0.0, 8.0)), 3.25),
     ),
     Snapshot(1, 0, ()),
+    ServerQuery(0xDEADBEEF),
+    ServerInfo(7, 123456, 5, "Efe's room", "Sky Bridge", 3, 10),
     Disconnect("quit"),
 ]
 

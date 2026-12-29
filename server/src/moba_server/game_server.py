@@ -6,6 +6,7 @@ actual network I/O. That keeps all of this testable in memory.
 
 import logging
 import math
+import random
 from dataclasses import dataclass, replace
 
 from moba_shared.commands import AttackCommand, CastCommand, MoveCommand, StopCommand
@@ -37,6 +38,8 @@ from moba_shared.protocol import (
     ResourceState,
     Scoreboard,
     SelfState,
+    ServerInfo,
+    ServerQuery,
     Snapshot,
     StopOrder,
     UnitState,
@@ -91,12 +94,15 @@ class GameServer:
         data: GameData,
         max_players: int = MAX_PLAYERS,
         timeout: float = CLIENT_TIMEOUT,
+        name: str = "MOBA server",
     ) -> None:
         if not map_data.spawns:
             raise ValueError(f"map {map_id!r} has no spawn points")
         if not data.heroes:
             raise ValueError("no heroes in the game data")
         self.map_id = map_id
+        self.name = _clean_name(name) or "MOBA server"
+        self.instance = random.getrandbits(32)
         self.data = data
         self.sim = Simulation(map_data, data)
         for placed in map_data.structures:
@@ -160,6 +166,12 @@ class GameServer:
         self, msg: Message, addr: Address, client: Client | None, now: float
     ) -> list[Outgoing]:
         match msg:
+            case ServerQuery():
+                info = ServerInfo(
+                    msg.nonce, self.instance, PROTOCOL_VERSION, self.name, self.sim.map.name,
+                    len(self.clients), self.max_players,
+                )  # fmt: skip
+                return [(encode(info), addr)]
             case ConnectRequest():
                 return [(encode(self._connect(msg, addr, client, now)), addr)]
             case ClientInput() if client is not None:

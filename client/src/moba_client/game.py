@@ -1,20 +1,28 @@
-"""The 3D game client: window loop, camera control, input, drawing."""
+"""The 3D game client: start menu, window loop, camera control, input, drawing."""
 
+import math
 import time
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import glfw
 import moderngl
 
-from moba_client import hud
+from moba_client import hud, menu
 from moba_client.connection import Connection
+from moba_client.discovery import ServerBrowser
 from moba_client.icons import load_icons
 from moba_client.input import ABILITY_ACTIONS, DEFAULT_BINDINGS, Action, key_label
 from moba_client.interpolation import UnitView
 from moba_client.render.camera import Camera
 from moba_client.render.renderer import Decal, Renderer, team_color
 from moba_client.render.ui_atlas import UiAtlas
+from moba_client.session import SessionState
+from moba_client.settings import Settings, save_settings
+from moba_shared.data_reader import DataError
+from moba_shared.game_data import GameData
 from moba_shared.geometry import Vec2
+from moba_shared.map_data import MapData, MapError, load_map, map_file
 from moba_shared.protocol import AttackOrder, CastOrder, MoveOrder, StopOrder
 
 if TYPE_CHECKING:  # this name only exists in glfw's type stubs
@@ -35,23 +43,51 @@ PICK_RADIUS = 0.6
 """How far from a unit's centre (in cells) a click still selects it."""
 STRUCTURE_PICK_HEIGHT = 1.4
 STRUCTURE_PICK_RADIUS = 1.2
+MENU_MAP = "sky_bridge"
+"""Scenery behind the start menu."""
+MENU_DISTANCE = 34.0
+MENU_DRIFT = 0.045
+"""How fast the menu camera drifts along the map (radians of a slow back-and-forth per s)."""
 
 
 class GameClient:
-    def __init__(self, window: "Window", conn: Connection) -> None:
+    def __init__(
+        self,
+        window: "Window",
+        data: GameData,
+        data_dir: Path,
+        settings: Settings,
+        settings_file: Path,
+        join: tuple[str, int] | None = None,
+    ) -> None:
+        """join: connect to this server right away instead of waiting in the menu."""
         self.window = window
-        self.conn = conn
+        self.data = data
+        self.data_dir = data_dir
+        self.settings_file = settings_file
+        self.conn: Connection | None = None
         self.bindings = dict(DEFAULT_BINDINGS)
         self.ctx = moderngl.create_context()
         self.renderer = Renderer(self.ctx)
-        self.renderer.unit_kinds = conn.data.unit_kinds
-        self.renderer.structure_kinds = frozenset(conn.data.structures)
-        self.atlas = UiAtlas(load_icons(conn.data_dir))
+        self.renderer.unit_kinds = data.unit_kinds
+        self.renderer.structure_kinds = frozenset(data.structures)
+        self.atlas = UiAtlas(load_icons(data_dir))
         self.renderer.set_ui_atlas(self.atlas)
+        heroes = [
+            menu.HeroChoice(
+                hero.id, hero.name, tuple((a, data.abilities[a].name) for a in hero.abilities)
+            )
+            for hero in (data.heroes[hero_id] for hero_id in data.hero_ids)
+        ]
+        self.menu = menu.MenuModel(settings, heroes)
+        self.browser = ServerBrowser()
+        self.paused = False
         self.camera = Camera()
         self.camera_locked = False
-        self._map_ready = False
+        self._in_game = False
         self._centered_once = False
+        self._menu_map = _menu_map(data_dir)
+        self._menu_time = 0.0
         self._click: tuple[Vec2, float] | None = None
         self._right_drag_moves = False
         self._last_move_sent = 0.0
@@ -59,30 +95,139 @@ class GameClient:
         self._units: list[UnitView] = []
 
         glfw.set_key_callback(window, self._on_key)
+        glfw.set_char_callback(window, self._on_char)
         glfw.set_mouse_button_callback(window, self._on_mouse_button)
         glfw.set_scroll_callback(window, self._on_scroll)
         glfw.set_framebuffer_size_callback(window, self._on_resize)
         self._on_resize(window, *glfw.get_framebuffer_size(window))
+        self._show_menu()
+        if join is not None:
+            self._join(menu.Join(*join))
 
     def run(self) -> None:
         last = time.perf_counter()
-        while not glfw.window_should_close(self.window):
-            glfw.poll_events()
-            now = time.perf_counter()
-            dt, last = min(now - last, 0.1), now
-            self.conn.update(time.monotonic())
-            if self.conn.map is not None and not self._map_ready:
-                self.renderer.set_map(self.conn.map)
-                self._map_ready = True
+        try:
+            while not glfw.window_should_close(self.window):
+                glfw.poll_events()
+                now = time.perf_counter()
+                dt, last = min(now - last, 0.1), now
+                self._frame(now, dt)
+                glfw.swap_buffers(self.window)
+        finally:
+            if self.conn is not None:
+                self.conn.close()
+            self.browser.close()
+            save_settings(self.settings_file, self.menu.settings())
+
+    def _frame(self, now: float, dt: float) -> None:
+        conn = self.conn
+        if conn is not None:
+            conn.update(time.monotonic())
+            if conn.error or conn.session.state is SessionState.CLOSED:
+                reason = conn.error or conn.session.close_reason or "disconnected"
+                self._leave_game()
+                self.menu.show_error(_sentence(reason))
+            elif conn.map is not None and not self._in_game:
+                self._start_game(conn.map)
+        if self._in_game and self.conn is not None:
             self.conn.session.snapshots.advance(dt)
-            self._update(now, dt)
-            glfw.swap_buffers(self.window)
-        self.conn.close()
+            self._update(self.conn, now, dt)
+        else:
+            self.browser.update(time.monotonic())
+            self.menu.servers = self.browser.servers()
+            self._menu_frame(dt)
+
+    # --- menu -----------------------------------------------------------------------------
+
+    def _show_menu(self) -> None:
+        self._in_game = False
+        self.paused = False
+        if self._menu_map is not None:
+            self.renderer.set_map(self._menu_map)
+        self.camera = Camera()
+        self._on_resize(self.window, *glfw.get_framebuffer_size(self.window))
+        glfw.set_window_title(self.window, "MOBA")
+
+    def _menu_frame(self, dt: float) -> None:
+        self._menu_time += dt
+        if self._menu_map is not None:
+            grid = self._menu_map.grid
+            sway = math.sin(self._menu_time * MENU_DRIFT * 2 * math.pi)
+            self.camera.target = Vec2(grid.width / 2 + sway * grid.width * 0.3, grid.height / 2)
+            self.camera.distance = MENU_DISTANCE
+        self.renderer.draw(self.camera, [], [], [], dt)
+        w, h = glfw.get_framebuffer_size(self.window)
+        painter = hud.Painter(self.atlas)
+        self.menu.draw(painter, w, h, self._mouse_px(), time.perf_counter(), self.renderer.portrait)
+        self.renderer.draw_ui(painter.rects, w, h)
+
+    def _menu_action(self, action: menu.MenuAction | None) -> None:
+        match action:
+            case menu.Join():
+                self._join(action)
+            case menu.Cancel():
+                self._leave_game()
+                self.menu.status = ""
+            case menu.Quit():
+                glfw.set_window_should_close(self.window, True)
+            case None:
+                pass
+
+    def _join(self, join: menu.Join) -> None:
+        settings = self.menu.settings()
+        self.menu.connecting = True
+        self.menu.status, self.menu.status_is_error = (
+            f"Connecting to {join.host}:{join.port}...",
+            False,
+        )
+        try:
+            self.conn = Connection(
+                join.host, join.port, settings.name, self.data_dir, settings.hero, self.data
+            )
+        except OSError as e:
+            self.menu.show_error(f"Cannot reach {join.host}: {e.strerror or e}")
+            return
+        save_settings(self.settings_file, settings)
+
+    def _start_game(self, map_data: MapData) -> None:
+        self.renderer.set_map(map_data)
+        self._in_game = True
+        self.paused = False
+        self._centered_once = False
+        self._click = None
+        self.camera = Camera()
+        self.camera_locked = False
+        self._on_resize(self.window, *glfw.get_framebuffer_size(self.window))
+        self.menu.connecting = False
+        self.menu.status = ""
+
+    def _leave_game(self) -> None:
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+        self.menu.connecting = False
+        if self._in_game:
+            self._show_menu()
+
+    @property
+    def _live(self) -> Connection:
+        """The connection of the game being played (only call these methods in a game)."""
+        assert self.conn is not None
+        return self.conn
+
+    def _mouse_px(self) -> tuple[float, float]:
+        """Cursor position in framebuffer pixels (what the UI is laid out in)."""
+        w, h = glfw.get_framebuffer_size(self.window)
+        win_w, win_h = glfw.get_window_size(self.window)
+        mx, my = glfw.get_cursor_pos(self.window)
+        if win_w and win_h:
+            mx, my = mx * w / win_w, my * h / win_h
+        return mx, my
 
     # --- per frame ------------------------------------------------------------------------
 
-    def _update(self, now: float, dt: float) -> None:
-        snapshots = self.conn.session.snapshots
+    def _update(self, conn: Connection, now: float, dt: float) -> None:
+        snapshots = conn.session.snapshots
         self._units = snapshots.units()
         me = self._me()
         if me is not None and not self._centered_once:
@@ -92,12 +237,13 @@ class GameClient:
         follow = self.camera_locked or self._held(Action.CAMERA_CENTER)
         if follow and me is not None and not me.dead:
             self.camera.target = me.pos
-        else:
+        elif not self.paused:
             self._pan_camera(dt)
 
         right_held = glfw.get_mouse_button(self.window, glfw.MOUSE_BUTTON_RIGHT) == glfw.PRESS
         if (
             right_held
+            and not self.paused
             and self._right_drag_moves
             and now - self._last_move_sent >= REPEAT_MOVE_INTERVAL
         ):
@@ -116,43 +262,45 @@ class GameClient:
         decals += hud.event_decals(snapshots.events())
 
         self.renderer.draw(self.camera, self._units, snapshots.projectiles(), decals, dt)
-        self._draw_hud()
+        self._draw_hud(conn)
         if now - self._last_title >= TITLE_INTERVAL:
             self._last_title = now
             self._update_title()
 
-    def _draw_hud(self) -> None:
+    def _draw_hud(self, conn: Connection) -> None:
         w, h = glfw.get_framebuffer_size(self.window)
-        win_w, win_h = glfw.get_window_size(self.window)
-        mx, my = glfw.get_cursor_pos(self.window)
-        if win_w and win_h:
-            mx, my = mx * w / win_w, my * h / win_h
-        session = self.conn.session
+        mx, my = self._mouse_px()
+        session = conn.session
         latest = session.snapshots.latest
         accept = session.accept
         state = hud.HudInput(
             width=w,
             height=h,
-            data=self.conn.data,
+            data=conn.data,
             camera=self.camera,
             units=self._units,
             me=latest.me if latest else None,
-            my_unit=self.conn.my_unit_id,
+            my_unit=conn.my_unit_id,
             my_player=accept.player_id if accept else None,
             tick=latest.tick if latest else 0,
             tick_rate=accept.tick_rate if accept else 30,
             scoreboard=session.scoreboard,
-            teams=self.conn.map.teams if self.conn.map else 0,
+            teams=conn.map.teams if conn.map else 0,
             key_labels=tuple(key_label(self.bindings[a]) for a in ABILITY_ACTIONS),
-            mouse=(mx, my),
-            show_scoreboard=self._held(Action.SCOREBOARD),
+            mouse=(-1.0, -1.0) if self.paused else (mx, my),
+            show_scoreboard=self._held(Action.SCOREBOARD) and not self.paused,
             height_of=lambda u: self.renderer.unit_height(u.id, u.pos),
             portrait=self.renderer.portrait,
         )
-        self.renderer.draw_ui(hud.build_hud(state, self.atlas), w, h)
+        rects = hud.build_hud(state, self.atlas)
+        if self.paused:
+            painter = hud.Painter(self.atlas)
+            menu.draw_pause(painter, w, h, (mx, my))
+            rects += painter.rects
+        self.renderer.draw_ui(rects, w, h)
 
     def _me(self) -> UnitView | None:
-        return next((u for u in self._units if u.id == self.conn.my_unit_id), None)
+        return next((u for u in self._units if u.id == self._live.my_unit_id), None)
 
     def _pan_camera(self, dt: float) -> None:
         dx = dy = 0.0
@@ -174,8 +322,8 @@ class GameClient:
         if dx or dy:
             speed = PAN_SPEED * self.camera.distance * dt
             bounds = None
-            if self.conn.map is not None:
-                bounds = (float(self.conn.map.grid.width), float(self.conn.map.grid.height))
+            if self._live.map is not None:
+                bounds = (float(self._live.map.grid.width), float(self._live.map.grid.height))
             self.camera.pan(dx * speed, dy * speed, bounds)
 
     # --- orders ---------------------------------------------------------------------------
@@ -184,7 +332,7 @@ class GameClient:
         enemy = self._enemy_under_cursor()
         if enemy is not None:
             self._right_drag_moves = False
-            self.conn.order(AttackOrder(enemy.id))
+            self._live.order(AttackOrder(enemy.id))
             self._click = None
             return
         self._right_drag_moves = True
@@ -196,13 +344,13 @@ class GameClient:
             return
         self._last_move_sent = now
         if self._click is None or self._click[0].distance_to(target) > 0.05:
-            self.conn.order(MoveOrder(target))
+            self._live.order(MoveOrder(target))
         self._click = (target, now)
 
     def _cast(self, slot: int) -> None:
         target = self._cursor_ground_point()
         if target is not None:
-            self.conn.order(CastOrder(slot, target))
+            self._live.order(CastOrder(slot, target))
 
     def _enemy_under_cursor(self) -> UnitView | None:
         mx, my = glfw.get_cursor_pos(self.window)
@@ -210,9 +358,9 @@ class GameClient:
         me = self._me()
         best: tuple[float, UnitView] | None = None
         for u in self._units:
-            if u.dead or u.id == self.conn.my_unit_id or (me is not None and u.team == me.team):
+            if u.dead or u.id == self._live.my_unit_id or (me is not None and u.team == me.team):
                 continue
-            structure = hud.is_structure(u, self.conn.data)
+            structure = hud.is_structure(u, self._live.data)
             radius = STRUCTURE_PICK_RADIUS if structure else PICK_RADIUS
             height = self.renderer.unit_height(u.id, u.pos)
             height += STRUCTURE_PICK_HEIGHT if structure else PICK_HEIGHT
@@ -237,8 +385,8 @@ class GameClient:
         keys = " ".join(key_label(self.bindings[a]) for a in ABILITY_ACTIONS)
         lock = key_label(self.bindings[Action.CAMERA_LOCK])
         camera = "locked" if self.camera_locked else "free"
-        status = self.conn.status_text()
-        latest = self.conn.session.snapshots.latest
+        status = self._live.status_text()
+        latest = self._live.session.snapshots.latest
         if latest is not None and latest.me.respawn_in > 0:
             status += f" | DEAD, respawn in {latest.me.respawn_in:.0f}s"
         glfw.set_window_title(
@@ -253,9 +401,29 @@ class GameClient:
 
     # --- callbacks ------------------------------------------------------------------------
 
-    def _on_key(self, _window: "Window", key: int, _scancode: int, action: int, _mods: int) -> None:
-        if action != glfw.PRESS:
-            return
+    def _on_key(self, _window: "Window", key: int, _scancode: int, action: int, mods: int) -> None:
+        if action == glfw.PRESS and key == self.bindings[Action.FULLSCREEN]:
+            self._toggle_fullscreen()
+        elif not self._in_game:
+            if action in (glfw.PRESS, glfw.REPEAT):
+                self._menu_key(key, mods)
+        elif action == glfw.PRESS:
+            if key == self.bindings[Action.QUIT]:
+                self.paused = not self.paused
+            elif not self.paused:
+                self._game_key(key)
+
+    def _menu_key(self, key: int, mods: int) -> None:
+        if key == glfw.KEY_V and mods & glfw.MOD_CONTROL:
+            # bytes, or None with no text on the clipboard, despite what the stubs say
+            clip = cast("object", glfw.get_clipboard_string(self.window))
+            text = clip.decode(errors="ignore") if isinstance(clip, bytes) else clip
+            if isinstance(text, str):  # None when the clipboard holds no text
+                self.menu.type_text(text)
+        else:
+            self._menu_action(self.menu.key(key, mods))
+
+    def _game_key(self, key: int) -> None:
         for slot, ability_action in enumerate(ABILITY_ACTIONS):
             if key == self.bindings[ability_action]:
                 self._cast(slot)
@@ -263,12 +431,12 @@ class GameClient:
         if key == self.bindings[Action.CAMERA_LOCK]:
             self.camera_locked = not self.camera_locked
         elif key == self.bindings[Action.STOP]:
-            self.conn.order(StopOrder())
+            self._live.order(StopOrder())
             self._click = None
-        elif key == self.bindings[Action.FULLSCREEN]:
-            self._toggle_fullscreen()
-        elif key == self.bindings[Action.QUIT]:
-            glfw.set_window_should_close(self.window, True)
+
+    def _on_char(self, _window: "Window", codepoint: int) -> None:
+        if not self._in_game:
+            self.menu.type_text(chr(codepoint))
 
     def _toggle_fullscreen(self) -> None:
         """Between full screen on the current monitor and a centred window."""
@@ -288,13 +456,51 @@ class GameClient:
             )
 
     def _on_mouse_button(self, _window: "Window", button: int, action: int, _mods: int) -> None:
-        if button == glfw.MOUSE_BUTTON_RIGHT and action == glfw.PRESS:
+        if action != glfw.PRESS:
+            return
+        w, h = glfw.get_framebuffer_size(self.window)
+        mx, my = self._mouse_px()
+        if not self._in_game:
+            if button == glfw.MOUSE_BUTTON_LEFT:
+                self._menu_action(self.menu.click(mx, my, w, h, time.perf_counter()))
+        elif self.paused:
+            if button == glfw.MOUSE_BUTTON_LEFT:
+                self._pause_choice(menu.pause_click(mx, my, w, h))
+        elif button == glfw.MOUSE_BUTTON_RIGHT:
             self._right_click(time.perf_counter())
 
+    def _pause_choice(self, choice: menu.PauseChoice | None) -> None:
+        match choice:
+            case menu.PauseChoice.RESUME:
+                self.paused = False
+            case menu.PauseChoice.LEAVE:
+                self._leave_game()
+            case menu.PauseChoice.QUIT:
+                glfw.set_window_should_close(self.window, True)
+            case None:
+                pass
+
     def _on_scroll(self, _window: "Window", _dx: float, dy: float) -> None:
-        self.camera.zoom(dy)
+        if self._in_game and not self.paused:
+            self.camera.zoom(dy)
 
     def _on_resize(self, _window: "Window", width: int, height: int) -> None:
         if width > 0 and height > 0:
             self.ctx.viewport = (0, 0, width, height)
             self.camera.aspect = width / height
+
+
+def _menu_map(data_dir: Path) -> MapData | None:
+    """The map shown behind the menu; any map will do if the usual one is missing."""
+    candidates = [map_file(data_dir, MENU_MAP), *sorted((data_dir / "maps").glob("*.toml"))]
+    for path in candidates:
+        try:
+            return load_map(path)
+        except (MapError, DataError, OSError):
+            continue
+    return None
+
+
+def _sentence(reason: str) -> str:
+    text = reason.removeprefix("ERROR: ").strip()
+    return text[:1].upper() + text[1:] + ("" if text.endswith((".", "!", ")")) else ".")

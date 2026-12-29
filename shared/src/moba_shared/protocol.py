@@ -37,6 +37,8 @@ class MsgType(IntEnum):
     SNAPSHOT = 5
     DISCONNECT = 6
     SCOREBOARD = 7
+    SERVER_QUERY = 8
+    SERVER_INFO = 9
 
 
 class OrderKind(IntEnum):
@@ -208,6 +210,31 @@ class Snapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class ServerQuery:
+    """Anyone -> server: "who are you?" Broadcast on the LAN to find servers.
+
+    Its layout never changes between versions, so servers can always answer it.
+    """
+
+    nonce: int
+    """Echoed back, so the asker can match replies and time them (ping)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ServerInfo:
+    """Server -> whoever asked."""
+
+    nonce: int
+    instance: int
+    """Random per server run: one server heard at two addresses is listed once."""
+    protocol_version: int
+    name: str
+    map_name: str
+    players: int
+    max_players: int
+
+
+@dataclass(frozen=True, slots=True)
 class PlayerInfo:
     player_id: int
     unit_id: int
@@ -256,6 +283,8 @@ type Message = (
     | ClientInput
     | Snapshot
     | Scoreboard
+    | ServerQuery
+    | ServerInfo
     | Disconnect
 )
 
@@ -328,6 +357,11 @@ def _encode(msg: Message) -> bytes:
         case Scoreboard():
             w = _Writer(MsgType.SCOREBOARD)
             _write_scoreboard(w, msg)
+        case ServerQuery():
+            w = _Writer(MsgType.SERVER_QUERY)
+            w.u32(msg.nonce)
+        case ServerInfo():
+            w = _write_server_info(msg)
         case Disconnect():
             w = _Writer(MsgType.DISCONNECT)
             w.string(msg.reason)
@@ -354,6 +388,18 @@ def _write_input(w: _Writer, msg: ClientInput) -> None:
                 w.u8(slot)
                 w.f32(t.x)
                 w.f32(t.y)
+
+
+def _write_server_info(msg: ServerInfo) -> _Writer:
+    w = _Writer(MsgType.SERVER_INFO)
+    w.u32(msg.nonce)
+    w.u32(msg.instance)
+    w.u16(msg.protocol_version)
+    w.string(msg.name)
+    w.string(msg.map_name)
+    w.u16(msg.players)
+    w.u16(msg.max_players)
+    return w
 
 
 def _write_scoreboard(w: _Writer, msg: Scoreboard) -> None:
@@ -530,6 +576,10 @@ def decode(data: bytes) -> Message:
             tick = r.u32()
             players = tuple(r.player_info() for _ in range(r.u8()))
             msg = Scoreboard(tick, players, tuple(r.kill_info() for _ in range(r.u8())))
+        case MsgType.SERVER_QUERY:
+            msg = ServerQuery(r.u32())
+        case MsgType.SERVER_INFO:
+            msg = ServerInfo(r.u32(), r.u32(), r.u16(), r.string(), r.string(), r.u16(), r.u16())
         case MsgType.DISCONNECT:
             msg = Disconnect(r.string())
     r.end()

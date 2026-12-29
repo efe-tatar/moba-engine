@@ -24,11 +24,12 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--map", default="sky_bridge", help="map id (file name in data/maps)")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
+    parser.add_argument("--name", default="MOBA server", help="shown in the LAN server list")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
 
     map_data = load_map(map_file(args.data_dir, args.map))
-    server = GameServer(args.map, map_data, load_game_data(args.data_dir))
+    server = GameServer(args.map, map_data, load_game_data(args.data_dir), name=args.name)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((args.host, args.port))
     sock.setblocking(False)

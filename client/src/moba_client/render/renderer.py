@@ -206,6 +206,17 @@ class Renderer:
         return lit, shadow
 
     def set_map(self, map_data: MapData) -> None:
+        """Build the scenery for a map (again, when a new game starts)."""
+        for old in (
+            self._terrain_vao,
+            self._terrain_shadow_vao,
+            self._props_vao,
+            self._props_shadow_vao,
+        ):
+            if old is not None:
+                old.release()
+        self._props_vao = self._props_shadow_vao = None
+        self._heights = {}
         self.world = BlockWorld(map_data)
         vertices = self.ctx.buffer(build_terrain(map_data).tobytes())
         self._terrain_vao = _vertex_array(

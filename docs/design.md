@@ -149,6 +149,8 @@ One server program = **one lobby**. It runs **one match at a time**, and players
 
 1. **Finding a server:**
    - LAN discovery: the client sends a UDP broadcast, and servers reply with their name, player count, game type and map.
+     - Built: every 2 s the start menu broadcasts a `ServerQuery(nonce)` to port 27015 (and sends one to 127.0.0.1, since broadcasts do not always loop back). A server answers with `ServerInfo(nonce, instance, protocol version, name, map, players, max players)`, without joining. The nonce times the answer (ping). The random `instance` lets the client list a server heard at two addresses only once. A server that stops answering for 6.5 s leaves the list; one with another protocol version is shown greyed out.
+     - Asking never creates a client on the server, so querying is cheap and safe to answer.
    - Typing an IP and port directly.
    - Later: a list fetched from a master server.
 2. **Joining:** handshake (protocol version, player name), then the player enters the lobby.
@@ -193,6 +195,7 @@ The **server is its own program**. On LAN, one friend runs it next to their own 
 - **Keys are bound by physical position (scancode), not by character.** The key in the Q position works the same on AZERTY, QWERTY and any other layout.
 - The HUD shows the **label for the player's layout** (`glfw.get_key_name`), for example "A Z E R" on a French keyboard.
 - Key bindings can be changed in a settings file.
+- **Start menu** (before a game): name field, hero cards with live portraits and the chosen hero's abilities, the LAN server list, an address field and Join. The camera drifts slowly along the map behind it. Esc in a game opens a pause menu (resume, leave, quit); losing the connection returns to the start menu with the reason.
 
 ---
 

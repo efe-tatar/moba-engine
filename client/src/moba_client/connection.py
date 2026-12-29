@@ -15,15 +15,28 @@ RECV_BUFFER = 2048
 
 
 class Connection:
-    def __init__(self, host: str, port: int, name: str, data_dir: Path, hero: str = "") -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        name: str,
+        data_dir: Path,
+        hero: str = "",
+        data: GameData | None = None,
+    ) -> None:
+        """Raises OSError if the host name cannot be resolved."""
         self.server = (host, port)
         self.data_dir = data_dir
-        self.data: GameData = load_game_data(data_dir)
+        self.data: GameData = data or load_game_data(data_dir)
         self.session = ClientSession(name, time.monotonic(), hero)
         self.map: MapData | None = None
         self.error: str | None = None
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._sock.connect(self.server)
+        try:
+            self._sock.connect(self.server)
+        except OSError:
+            self._sock.close()
+            raise
         self._sock.setblocking(False)
 
     @property

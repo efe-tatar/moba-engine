@@ -1,49 +1,44 @@
-# MOBA
+# Vibe-codded fun factory.
 
-A small server-authoritative MOBA, written in Python without a game engine.
-See [docs/design.md](docs/design.md).
+A small multiplayer arena game to play with friends on a local network.
 
-## Layout
+![A fight on the Sky Bridge](docs/screenshots/fight.png)
 
-- `shared/` – simulation, map, protocol (no rendering code)
-- `server/` – headless dedicated server
-- `client/` – window, input, renderer, UI
-- `data/` – heroes, abilities, items, maps, modes (TOML)
-- `tests/`
+![The start menu](docs/screenshots/menu.png)
 
-## Usage
+## Play
 
-Requires [uv](https://docs.astral.sh/uv/).
+You need [uv](https://docs.astral.sh/uv/).
 
 ```sh
-uv sync                 # install everything
-uv run moba-server      # start a server (map: sky_bridge; --map test_arena for the old one)
-uv run moba-client --name Efe --hero yusuf   # 3D client (heroes: yusuf, hooker)
-uv run moba-debug-client --name Efe      # 2D debug client (right-click: move/attack, S: stop)
-uv run moba-debug-client --host 192.168.1.20   # join a server on another machine
-
-uv run pytest           # tests
-uv run ruff check .     # lint
-uv run ruff format .    # format
-uv run pyright          # type check (strict)
+uv sync
+uv run moba-server --name "My room"   # one player hosts
+uv run moba-client                    # everyone, the host too
 ```
 
-## 3D client controls
+In the client, type your name, pick a hero and double-click the server in the list.
+If it isn't listed, type its address and press Join. The host's firewall must allow
+UDP port 27015.
 
-Keys are bound by **position**, so they work the same on any layout. The labels below
-are for QWERTY; on AZERTY, Q is A, W is Z and Y stays Y.
+## Controls
 
 | Input | Action |
 |---|---|
-| Right-click on the ground (hold to keep steering) | Move |
-| Right-click on an enemy | Attack it |
-| Q W E R | Cast abilities towards the cursor (A Z E R on AZERTY) |
-| S | Stop |
-| Y | Lock / unlock the camera on your hero |
-| Tab (hold) | Scoreboard |
-| Mouse over an ability | Its tooltip |
-| Space (hold) | Centre the camera on your hero |
-| Arrow keys, or mouse at a screen edge | Move the camera |
-| Mouse wheel | Zoom |
-| F11 | Full screen / window (the client starts full screen; `--windowed` to start in a window) |
-| Esc | Quit |
+| Right-click | Move, or attack an enemy |
+| Q W E R | Abilities, aimed at the cursor |
+| Y | Lock the camera on your hero |
+| Tab | Scoreboard |
+| Esc | Menu |
+| F11 | Full screen |
+
+Keys go by their position on the keyboard, so on AZERTY the abilities are A Z E R.
+
+## Development
+
+```sh
+uv run pytest
+uv run ruff check .
+uv run pyright
+```
+
+The design is described in [docs/design.md](docs/design.md).
