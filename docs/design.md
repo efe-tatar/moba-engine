@@ -1,0 +1,170 @@
+# MOBA – Design Document
+
+A small MOBA to play with friends, LAN first and on a hosted server later.
+Written in Python with no game engine: we write the engine ourselves.
+
+---
+
+## 1. Principles
+
+- **The server decides everything.** The server is the only one that simulates the game. Clients send *commands* (move here, cast this, buy that) and draw what the server tells them.
+- **Separate programs.** `server` and `client` are different executables. Both use the `shared` package, which never imports any rendering code.
+- **Built for the internet from day one.** Packet loss, latency, timeouts, protocol version checks and reconnecting are handled from the start. If it works over the internet, it works on LAN.
+- **Content lives in data files.** Heroes, abilities, items, power-ups, maps and game modes are TOML files that the engine reads.
+- **No assumption of two teams.** Any number of teams, of any size, with different sizes allowed. Every check is `a.team != b.team`.
+
+---
+
+## 2. Tech stack
+
+| Area | Choice |
+|---|---|
+| Language | Python 3.13 |
+| Project and packages | uv |
+| Window and input | glfw (key codes are physical key positions) |
+| Graphics | moderngl + our own GLSL shaders |
+| Math | numpy, pyglm |
+| Networking | `socket` from the standard library, UDP, non-blocking |
+| Message format | `struct` for frequent messages, msgpack for rare ones |
+| Data files | TOML (built-in `tomllib`) |
+| Code quality | ruff, pyright (strict), pytest |
+| Sound (later) | to be decided (`pygame.mixer` or a small audio library) |
+
+The **server** depends only on `shared`, the standard library and numpy.
+
+### Repo layout
+
+```
+shared/    simulation, grid map, pathfinding, vision, entities, protocol, data loading
+server/    network layer, lobby, fixed-tick loop around the simulation
+client/    window, input, renderer, UI, interpolation, lobby screens
+data/      heroes/, abilities/, items/, powerups/, maps/, modes/
+docs/
+tests/
+```
+
+---
+
+## 3. World
+
+- **Flat 2D grid** for all game logic: movement, pathfinding (A*), collision, line of sight.
+- Units have **float positions** on the grid plane and a radius for collision.
+- **Height is visual only**: blocks, steps and decorations exist only in the client's meshes.
+- Graphics are blocky and Minecraft-like, with textured cubes.
+- The map file contains:
+  - the grid cells: floor, wall (blocks movement and vision), and later bushes
+  - spawn points for each team
+  - shop points
+  - power-up spawn points
+  - optional spawners (turrets, minions, neutral mobs)
+  - which game types the map supports (normal and/or arena)
+
+---
+
+## 4. Players, units, teams
+
+- A **player** is a connected person. They have an id, a name, a team, gold, an inventory and a score.
+- A **unit** is something in the world: a hero, minion, turret, mob or projectile. A player *controls* at most one hero unit.
+- Keeping these two separate is what makes hero switching possible: the old hero unit is removed and a new one is created for the same player. Gold and items stay with the player.
+- **Teams:** a team is an id. Free-for-all means each player has their own team.
+
+---
+
+## 5. Abilities, items, power-ups
+
+- A unit has **ability slots**. The default is 4 (QWER positions), and the count is set in data.
+- The hero's data file fills the slots when the hero spawns. Items, power-ups and buffs can **replace what is in a slot at runtime**.
+- An ability is defined in data as a **combination of building blocks**: projectile, dash, area, damage, heal, apply buff/debuff, summon, and so on. Adding a new building block needs code. Adding a new ability normally does not.
+- **No levels and no XP.** All power comes from **items** (bought with gold) and **power-ups** (picked up in the world).
+- **Buffs:** effects with a duration that change stats or slots.
+
+---
+
+## 6. Game types
+
+The **game type** is a set of rules. It is defined in data and combined with a map that supports it.
+
+| Rule | Normal | Arena |
+|---|---|---|
+| Teams | always 2 | any number of teams, or free-for-all |
+| Spawn | team spawn | team spawn when in teams; **random spawn** in free-for-all |
+| Respawn | after a timer | after a timer |
+| Hero switching | no | yes, **at spawn or while dead** |
+| Shop | at your team's spawn | a few fixed shop points, set by each map |
+| Gold | yes | yes |
+| Win condition | to be decided | to be decided |
+
+All of these are **separate rule switches**, not code written for one mode. A new mode is a new combination in a data file.
+
+---
+
+## 7. Lobby and match flow
+
+One server program = **one lobby**. It runs **one match at a time**, and players go back to the lobby when the match ends.
+
+1. **Finding a server:**
+   - LAN discovery: the client sends a UDP broadcast, and servers reply with their name, player count, game type and map.
+   - Typing an IP and port directly.
+   - Later: a list fetched from a master server.
+2. **Joining:** handshake (protocol version, player name), then the player enters the lobby.
+3. **Lobby:**
+   - The **lobby leader** is the first player to join. If the leader leaves, the role goes to the next player.
+   - The leader chooses the **game type** (normal / arena), **teams or free-for-all**, the **number of teams** (normal is always 2; arena can have up to one team per player), and the **map**, from the maps that support the chosen type.
+   - Players **move themselves between team slots** and **pick a hero**.
+   - Players mark themselves **ready**, and the leader starts the match.
+4. **Match:** loading, then play, then the end screen.
+5. Back to the **lobby** with the same settings.
+
+The **server is its own program**. On LAN, one friend runs it next to their own client.
+
+---
+
+## 8. Network and simulation
+
+- **Server tick rate: 30 Hz**, with a fixed timestep. One loop owns all game state, and no threads touch the game logic.
+- **Client to server:** commands with a sequence number (move to a point, cast a slot at a point or target, stop, buy an item, switch hero, lobby actions).
+  - Important commands (cast, buy) are resent until the server confirms them.
+  - Movement commands can simply be replaced by the newest one.
+- **Server to client:** a **snapshot every tick** of what that client is allowed to see. Snapshots only send what changed since the last snapshot the client confirmed it received.
+- **The client smooths movement** by showing positions slightly in the past (about 100 ms) and interpolating between snapshots. There is little prediction: only instant visual feedback such as the click marker and the hero turning.
+- **Fog of war:**
+  - The server computes vision **per team**: a radius around each unit, with walls blocking line of sight. It uses numpy and may run at around 10 Hz instead of every tick.
+  - **Enemies you cannot see are never sent to your client.**
+  - The client draws fog from the visibility grid it receives.
+- **Connection:** heartbeats, a timeout, the protocol version checked during the handshake, and reconnecting during a match if possible.
+
+---
+
+## 9. Client controls
+
+- **Right-click to move**, **QWER-position keys** for the 4 ability slots.
+- **Free camera** (edge scrolling and/or keys). **Y-position key** toggles locking the camera on your hero.
+- **Keys are bound by physical position (scancode), not by character.** The key in the Q position works the same on AZERTY, QWERTY and any other layout.
+- The HUD shows the **label for the player's layout** (`glfw.get_key_name`), for example "A Z E R" on a French keyboard.
+- Key bindings can be changed in a settings file.
+
+---
+
+## 10. Open questions
+
+- Win conditions for each game type (destroy the core? kill limit? time limit?).
+- Arena: do heroes get fixed stats instead of progression? (Nothing to display, since there are no levels.)
+- Respawn timer values.
+- The list of building blocks for abilities in the first version.
+- Starting gold and how gold is earned (kills, passive income, mobs).
+- Bushes: in version 1 or later?
+
+---
+
+## 11. Build order (proposed)
+
+1. **Skeleton:** uv project with the shared/server/client packages, ruff, pyright and pytest set up.
+2. **Simulation core (shared):** grid map loaded from TOML, units, fixed tick, A* pathfinding, click-to-move. Tested without any graphics.
+3. **Networking:** UDP transport, handshake, commands, snapshots. One server and several clients, shown first with a debug 2D view.
+4. **Renderer:** glfw window, moderngl, blocky terrain as one mesh, instanced units, camera with lock, input bound by key position.
+5. **Combat:** health, ability slots, the first building blocks, the 3 heroes, death and respawn.
+6. **Fog of war:** vision computed on the server, snapshots filtered by vision, fog drawn on the client.
+7. **Lobby:** LAN discovery, lobby leader, game type and team settings, hero pick, ready, start, return to the lobby.
+8. **Economy:** gold, shops, items, power-ups.
+9. **Game types:** the normal map and arena rules (random spawn, hero switching).
+10. Polish: HUD, sounds, minimap, settings screen.
