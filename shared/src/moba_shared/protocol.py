@@ -1,0 +1,302 @@
+"""Network messages and their binary encoding.
+
+Every packet: MAGIC (4 bytes) + message type (u8) + body. All numbers are little-endian.
+`decode` raises ProtocolError on anything malformed; callers drop such packets.
+"""
+
+import math
+import struct
+from dataclasses import dataclass
+from enum import IntEnum
+
+from moba_shared.geometry import Vec2
+
+MAGIC = b"MOBA"
+MAX_PACKET_SIZE = 1200
+"""Stay under typical internet MTUs so packets are never fragmented."""
+
+_HEADER = struct.Struct("<4sB")
+_UNIT_STATE = struct.Struct("<IHfff")
+
+
+class ProtocolError(ValueError):
+    pass
+
+
+class MsgType(IntEnum):
+    CONNECT_REQUEST = 1
+    CONNECT_ACCEPT = 2
+    CONNECT_REJECT = 3
+    CLIENT_INPUT = 4
+    SNAPSHOT = 5
+    DISCONNECT = 6
+
+
+class OrderKind(IntEnum):
+    MOVE = 1
+    STOP = 2
+
+
+# --- Orders: what a player asks their hero to do ---------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class MoveOrder:
+    target: Vec2
+
+
+@dataclass(frozen=True, slots=True)
+class StopOrder:
+    pass
+
+
+type Order = MoveOrder | StopOrder
+
+
+# --- Messages -----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectRequest:
+    """Client -> server. Resent until answered."""
+
+    protocol_version: int
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectAccept:
+    """Server -> client."""
+
+    player_id: int
+    unit_id: int
+    map_id: str
+    map_hash: str
+    tick_rate: int
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectReject:
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class ClientInput:
+    """Client -> server, about 30 times per second; also acts as the heartbeat.
+
+    Carries every order the server has not confirmed yet: order i has sequence number
+    first_seq + i. The server applies each sequence number once, in order.
+    """
+
+    ack_tick: int
+    """Latest snapshot tick the client received."""
+    first_seq: int
+    orders: tuple[Order, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class UnitState:
+    id: int
+    team: int
+    pos: Vec2
+    facing: float
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    """Server -> client, every tick. Not reliable: newer snapshots replace lost ones."""
+
+    tick: int
+    last_order_seq: int
+    """Highest order sequence number of this client the server has applied."""
+    units: tuple[UnitState, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Disconnect:
+    """Either direction: the sender is leaving or kicking the receiver."""
+
+    reason: str
+
+
+type Message = ConnectRequest | ConnectAccept | ConnectReject | ClientInput | Snapshot | Disconnect
+
+
+# --- Encoding -----------------------------------------------------------------------------
+
+
+class _Writer:
+    def __init__(self, kind: MsgType) -> None:
+        self._buf = bytearray(_HEADER.pack(MAGIC, kind))
+
+    def u8(self, v: int) -> None:
+        self._buf += struct.pack("<B", v)
+
+    def u16(self, v: int) -> None:
+        self._buf += struct.pack("<H", v)
+
+    def u32(self, v: int) -> None:
+        self._buf += struct.pack("<I", v)
+
+    def f32(self, v: float) -> None:
+        self._buf += struct.pack("<f", v)
+
+    def string(self, v: str) -> None:
+        raw = v.encode()
+        if len(raw) > 255:
+            raise ProtocolError("string too long")
+        self.u8(len(raw))
+        self._buf += raw
+
+    def raw(self, b: bytes) -> None:
+        self._buf += b
+
+    def finish(self) -> bytes:
+        if len(self._buf) > MAX_PACKET_SIZE:
+            raise ProtocolError(f"packet of {len(self._buf)} bytes exceeds {MAX_PACKET_SIZE}")
+        return bytes(self._buf)
+
+
+def encode(msg: Message) -> bytes:
+    try:
+        return _encode(msg)
+    except struct.error as e:
+        raise ProtocolError(f"value out of range: {e}") from e
+
+
+def _encode(msg: Message) -> bytes:
+    match msg:
+        case ConnectRequest():
+            w = _Writer(MsgType.CONNECT_REQUEST)
+            w.u16(msg.protocol_version)
+            w.string(msg.name)
+        case ConnectAccept():
+            w = _Writer(MsgType.CONNECT_ACCEPT)
+            w.u32(msg.player_id)
+            w.u32(msg.unit_id)
+            w.string(msg.map_id)
+            w.string(msg.map_hash)
+            w.u16(msg.tick_rate)
+        case ConnectReject():
+            w = _Writer(MsgType.CONNECT_REJECT)
+            w.string(msg.reason)
+        case ClientInput():
+            w = _Writer(MsgType.CLIENT_INPUT)
+            w.u32(msg.ack_tick)
+            w.u32(msg.first_seq)
+            w.u8(len(msg.orders))
+            for order in msg.orders:
+                match order:
+                    case MoveOrder(target=t):
+                        w.u8(OrderKind.MOVE)
+                        w.f32(t.x)
+                        w.f32(t.y)
+                    case StopOrder():
+                        w.u8(OrderKind.STOP)
+        case Snapshot():
+            w = _Writer(MsgType.SNAPSHOT)
+            w.u32(msg.tick)
+            w.u32(msg.last_order_seq)
+            w.u16(len(msg.units))
+            for u in msg.units:
+                w.raw(_UNIT_STATE.pack(u.id, u.team, u.pos.x, u.pos.y, u.facing))
+        case Disconnect():
+            w = _Writer(MsgType.DISCONNECT)
+            w.string(msg.reason)
+    return w.finish()
+
+
+# --- Decoding -----------------------------------------------------------------------------
+
+
+class _Reader:
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+        self._pos = _HEADER.size
+
+    def _unpack(self, fmt: struct.Struct) -> tuple[int | float, ...]:
+        try:
+            values = fmt.unpack_from(self._data, self._pos)
+        except struct.error:
+            raise ProtocolError("packet too short") from None
+        self._pos += fmt.size
+        return values
+
+    def u8(self) -> int:
+        return int(self._unpack(_U8)[0])
+
+    def u16(self) -> int:
+        return int(self._unpack(_U16)[0])
+
+    def u32(self) -> int:
+        return int(self._unpack(_U32)[0])
+
+    def f32(self) -> float:
+        return _finite(float(self._unpack(_F32)[0]))
+
+    def string(self) -> str:
+        n = self.u8()
+        raw = self._data[self._pos : self._pos + n]
+        if len(raw) != n:
+            raise ProtocolError("packet too short")
+        self._pos += n
+        try:
+            return raw.decode()
+        except UnicodeDecodeError:
+            raise ProtocolError("invalid UTF-8") from None
+
+    def unit_state(self) -> UnitState:
+        uid, team, x, y, facing = self._unpack(_UNIT_STATE)
+        pos = Vec2(_finite(float(x)), _finite(float(y)))
+        return UnitState(int(uid), int(team), pos, _finite(float(facing)))
+
+    def end(self) -> None:
+        if self._pos != len(self._data):
+            raise ProtocolError("unexpected trailing bytes")
+
+
+_U8, _U16, _U32, _F32 = (struct.Struct(f) for f in ("<B", "<H", "<I", "<f"))
+
+
+def _finite(v: float) -> float:
+    if not math.isfinite(v):
+        raise ProtocolError("non-finite number")
+    return v
+
+
+def decode(data: bytes) -> Message:
+    if len(data) < _HEADER.size or data[:4] != MAGIC:
+        raise ProtocolError("not a game packet")
+    try:
+        kind = MsgType(data[4])
+    except ValueError:
+        raise ProtocolError(f"unknown message type {data[4]}") from None
+
+    r = _Reader(data)
+    msg: Message
+    match kind:
+        case MsgType.CONNECT_REQUEST:
+            msg = ConnectRequest(r.u16(), r.string())
+        case MsgType.CONNECT_ACCEPT:
+            msg = ConnectAccept(r.u32(), r.u32(), r.string(), r.string(), r.u16())
+        case MsgType.CONNECT_REJECT:
+            msg = ConnectReject(r.string())
+        case MsgType.CLIENT_INPUT:
+            ack_tick, first_seq = r.u32(), r.u32()
+            msg = ClientInput(ack_tick, first_seq, tuple(_order(r) for _ in range(r.u8())))
+        case MsgType.SNAPSHOT:
+            tick, last_seq = r.u32(), r.u32()
+            msg = Snapshot(tick, last_seq, tuple(r.unit_state() for _ in range(r.u16())))
+        case MsgType.DISCONNECT:
+            msg = Disconnect(r.string())
+    r.end()
+    return msg
+
+
+def _order(r: _Reader) -> Order:
+    kind = r.u8()
+    if kind == OrderKind.MOVE:
+        return MoveOrder(Vec2(r.f32(), r.f32()))
+    if kind == OrderKind.STOP:
+        return StopOrder()
+    raise ProtocolError(f"unknown order kind {kind}")

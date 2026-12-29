@@ -7,6 +7,7 @@ dependencies = ["moba-shared", "glfw>=2.7", "moderngl>=5.12", "numpy>=2.1", "pyg
 
 [project.scripts]
 moba-client = "moba_client.main:main"
+moba-debug-client = "moba_client.debug_view:main"
 
 [tool.uv.sources]
 moba-shared = { workspace = true }

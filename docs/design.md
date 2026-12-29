@@ -126,9 +126,14 @@ The **server is its own program**. On LAN, one friend runs it next to their own 
 
 - **Server tick rate: 30 Hz**, with a fixed timestep. One loop owns all game state, and no threads touch the game logic.
 - **Client to server:** commands with a sequence number (move to a point, cast a slot at a point or target, stop, buy an item, switch hero, lobby actions).
-  - Important commands (cast, buy) are resent until the server confirms them.
-  - Movement commands can simply be replaced by the newest one.
-- **Server to client:** a **snapshot every tick** of what that client is allowed to see. Snapshots only send what changed since the last snapshot the client confirmed it received.
+  - Each order has a sequence number. Every input packet (about 30 per second) carries
+    all orders the server has not confirmed yet, and each snapshot says the last one it
+    applied. The server applies each number once, in order, so orders are reliable and
+    ordered without a separate reliability layer.
+  - Input packets also act as the heartbeat.
+- **Server to client:** a **snapshot every tick** of what that client is allowed to see. Snapshots are not resent; a newer one replaces any that were lost. *Current:* the full state every time (up to about 60 units fit in one packet). *Later:* only what changed since the last snapshot the client confirmed (`ack_tick`).
+- **Packets** stay under 1200 bytes and start with a magic value. Malformed packets, including NaN or infinite numbers, are dropped and never crash the server.
+- **Map check:** the server sends the map id and a hash of its contents. The client loads its own copy and refuses to play if the hashes differ.
 - **The client smooths movement** by showing positions slightly in the past (about 100 ms) and interpolating between snapshots. There is little prediction: only instant visual feedback such as the click marker and the hero turning.
 - **Fog of war:**
   - The server computes vision **per team**: a radius around each unit, with walls blocking line of sight. It uses numpy and may run at around 10 Hz instead of every tick.

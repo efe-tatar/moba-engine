@@ -19,6 +19,8 @@ Requires [uv](https://docs.astral.sh/uv/).
 uv sync                 # install everything
 uv run moba-server      # start a server
 uv run moba-client      # start a client
+uv run moba-debug-client --name Efe      # 2D debug client (right-click: move, S: stop)
+uv run moba-debug-client --host 192.168.1.20   # join a server on another machine
 
 uv run pytest           # tests
 uv run ruff check .     # lint

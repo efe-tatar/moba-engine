@@ -29,6 +29,9 @@ class Simulation:
         self._next_id += 1
         return unit
 
+    def remove_unit(self, unit_id: int) -> None:
+        self.units.pop(unit_id, None)
+
     def submit(self, command: Command) -> None:
         """Queue a command; it takes effect at the start of the next step."""
         self._pending.append(command)

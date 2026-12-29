@@ -18,6 +18,8 @@ Format:
 Layout characters: `.` floor, `#` wall, `~` void. Row 0 is y = 0.
 """
 
+import hashlib
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,8 +34,18 @@ SPAWN_CLEARANCE = 0.45
 """A spawn point must leave this much room around it."""
 
 
+_MAP_ID = re.compile(r"[a-z0-9_]{1,64}")
+
+
 class MapError(ValueError):
     pass
+
+
+def map_file(data_dir: Path, map_id: str) -> Path:
+    """Path of a map from its id (the file name without .toml)."""
+    if not _MAP_ID.fullmatch(map_id):  # never let a server send us "../../something"
+        raise MapError(f"invalid map id {map_id!r}")
+    return data_dir / "maps" / f"{map_id}.toml"
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +60,8 @@ class MapData:
     modes: tuple[str, ...]
     grid: Grid
     spawns: tuple[SpawnPoint, ...]
+    content_hash: str
+    """Identifies the exact map contents; server and client must have the same."""
 
 
 def load_map(path: Path) -> MapData:
@@ -69,7 +83,9 @@ def parse_map(text: str) -> MapData:
     modes = _list_of(doc, "modes", str)
     grid = _parse_layout(doc.get("layout"))
     spawns = tuple(_parse_spawn(s, grid) for s in _tables(doc, "spawns"))
-    return MapData(name, tuple(modes), grid, spawns)
+    normalized = text.replace("\r\n", "\n").encode()  # same hash whatever the line endings
+    content_hash = hashlib.sha256(normalized).hexdigest()[:16]
+    return MapData(name, tuple(modes), grid, spawns, content_hash)
 
 
 def _parse_layout(layout: object) -> Grid:

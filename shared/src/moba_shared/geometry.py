@@ -28,6 +28,11 @@ class Vec2:
     def distance_to(self, other: Vec2) -> float:
         return math.hypot(self.x - other.x, self.y - other.y)
 
+    @staticmethod
+    def from_angle(radians: float) -> Vec2:
+        """Unit vector pointing in this direction."""
+        return Vec2(math.cos(radians), math.sin(radians))
+
     def angle(self) -> float:
         """Direction in radians (0 = +x, counter-clockwise towards +y)."""
         return math.atan2(self.y, self.x)
