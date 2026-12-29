@@ -1,4 +1,4 @@
-# Vibe-codded fun factory.
+# Vibe-coded fun factory.
 
 A small multiplayer arena game to play with friends on a local network.
 
