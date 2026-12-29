@@ -14,6 +14,8 @@ class Cell(IntEnum):
     """Blocks movement and sight."""
     VOID = 2
     """Blocks movement but not sight (pits, chasms)."""
+    OBSTACLE = 3
+    """Blocks movement only: projectiles fly over it (turret bases, low props)."""
 
 
 class Grid:

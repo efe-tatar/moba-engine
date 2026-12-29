@@ -24,7 +24,8 @@ class UnitView:
     team: int
     pos: Vec2
     facing: float
-    hero: int = 0
+    kind: int = 0
+    """Index in GameData.unit_kinds + 1 (hero or structure); 0 = unknown."""
     dead: bool = False
     flags: int = 0
     """UNIT_* bits from the protocol (stunned, slowed...)."""
@@ -146,7 +147,7 @@ def _view_at(u: UnitState, pos: Vec2, facing: float) -> UnitView:
         team=u.team,
         pos=pos,
         facing=facing,
-        hero=u.hero,
+        kind=u.kind,
         dead=u.dead,
         flags=u.flags,
         health=u.health,

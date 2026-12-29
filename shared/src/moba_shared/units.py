@@ -64,6 +64,8 @@ class Unit:
     """Where the last move order wanted to go (kept to resume after a dash)."""
 
     hero: str | None = None
+    structure: str | None = None
+    """Structure id for turrets and the like: they never move and shrug off crowd control."""
     max_health: float = 100.0
     health: float = 100.0
     health_regen: float = 0.0

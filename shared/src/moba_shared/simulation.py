@@ -8,7 +8,7 @@ from moba_shared import combat
 from moba_shared.commands import AttackCommand, CastCommand, Command, MoveCommand, StopCommand
 from moba_shared.constants import TICK_DT
 from moba_shared.effects import Effect, Visual
-from moba_shared.game_data import GameData, HeroDef
+from moba_shared.game_data import GameData, HeroDef, StructureDef
 from moba_shared.geometry import Vec2
 from moba_shared.map_data import MapData
 from moba_shared.pathfinding import find_path
@@ -61,6 +61,15 @@ class Simulation:
         unit.attack = hero.attack
         unit.pools = [Pool(p.resource, p.start, p.max, p.regen, p.start) for p in hero.pools]
         unit.slots = [AbilitySlot(a) for a in hero.abilities]
+        return unit
+
+    def spawn_structure(self, structure: StructureDef, team: int, pos: Vec2) -> Unit:
+        """A unit that never moves; it stands on obstacle cells, so no clearance check."""
+        unit = Unit(self.new_id(), team, pos, radius=structure.radius, speed=0.0)
+        unit.structure = structure.id
+        unit.max_health = unit.health = structure.health
+        unit.attack = structure.attack
+        self.units[unit.id] = unit
         return unit
 
     def respawn(self, unit_id: int, pos: Vec2) -> None:
@@ -133,6 +142,8 @@ class Simulation:
                 continue
             if unit.stunned(self.time):
                 continue  # keeps its orders and carries on once the stun ends
+            if unit.structure is not None:
+                self._pick_structure_target(unit)
             combat.update_attack(self, unit)
             if unit.windup_until is None:
                 self._move(unit)
@@ -166,6 +177,26 @@ class Simulation:
                     unit.move_goal = None
             case CastCommand(slot=slot, target=target):
                 combat.cast(self, unit, slot, target)
+
+    def _pick_structure_target(self, unit: Unit) -> None:
+        """Turrets keep shooting their target while it stays in range, else the nearest enemy."""
+        if unit.attack is None:
+            return
+        reach = unit.attack.range
+
+        def in_range(other: Unit) -> bool:
+            return unit.pos.distance_to(other.pos) <= reach + other.radius
+
+        current = self.living(unit.attack_target)
+        if current is not None and in_range(current):
+            return
+        enemies = [
+            u for u in self.units.values()
+            if not u.dead and u.team != unit.team and u.structure is None and in_range(u)
+        ]  # fmt: skip
+        nearest = min(enemies, key=lambda u: (unit.pos.distance_to(u.pos), u.id), default=None)
+        unit.attack_target = nearest.id if nearest else None
+        unit.windup_until = None  # a new target (or none): start the next shot afresh
 
     def _move(self, unit: Unit) -> None:
         budget = unit.current_speed() * self.dt

@@ -17,7 +17,7 @@ Requires [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv sync                 # install everything
-uv run moba-server      # start a server
+uv run moba-server      # start a server (map: sky_bridge; --map test_arena for the old one)
 uv run moba-client --name Efe --hero yusuf   # 3D client (heroes: yusuf, hooker)
 uv run moba-debug-client --name Efe      # 2D debug client (right-click: move/attack, S: stop)
 uv run moba-debug-client --host 192.168.1.20   # join a server on another machine

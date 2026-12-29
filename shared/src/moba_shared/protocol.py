@@ -136,8 +136,8 @@ UNIT_EMPOWERED = 16
 class UnitState:
     id: int
     team: int
-    hero: int
-    """Index in GameData.hero_ids + 1; 0 = not a hero."""
+    kind: int
+    """Index in GameData.unit_kinds + 1 (a hero or a structure); 0 = unknown."""
     flags: int
     pos: Vec2
     facing: float
@@ -310,7 +310,7 @@ def _write_snapshot(w: _Writer, msg: Snapshot) -> None:
     for u in msg.units:
         w.raw(
             _UNIT_STATE.pack(
-                u.id, u.team, u.hero, u.flags, u.pos.x, u.pos.y, u.facing,
+                u.id, u.team, u.kind, u.flags, u.pos.x, u.pos.y, u.facing,
                 u.health, u.max_health, len(u.resources),
             )
         )  # fmt: skip
@@ -373,10 +373,10 @@ class _Reader:
             raise ProtocolError("invalid UTF-8") from None
 
     def unit_state(self) -> UnitState:
-        uid, team, hero, flags, x, y, facing, hp, max_hp, n = self._unpack(_UNIT_STATE)
+        uid, team, kind, flags, x, y, facing, hp, max_hp, n = self._unpack(_UNIT_STATE)
         resources = tuple(self.resource_state() for _ in range(int(n)))
         return UnitState(
-            int(uid), int(team), int(hero), int(flags), self._vec(x, y),
+            int(uid), int(team), int(kind), int(flags), self._vec(x, y),
             _finite(float(facing)), int(hp), int(max_hp), resources,
         )  # fmt: skip
 

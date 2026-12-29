@@ -1,6 +1,6 @@
 """Box models: a few cubes per unit, posed every frame (walk swing).
 
-Each hero id can have its own model; unknown heroes use the humanoid one.
+Each hero or structure id can have its own model; unknown ones use the humanoid one.
 """
 
 import math
@@ -21,7 +21,7 @@ class Part:
     swing: float
     """How much of the walk swing this part follows (sign = phase)."""
     color: str
-    """Colour role: 'team', 'team_dark', 'light', 'dark', 'metal', 'eyes' or 'glow'."""
+    """Colour role: a FIXED_COLORS key, 'team', 'team_dark' or 'team_glow'."""
 
 
 HUMANOID = (
@@ -70,7 +70,46 @@ ROBOT = (  # Hooker: heavy steam robot with a hook arm
     Part((0.08, 0.16, 0.08), (0.19, 0.42, 0.39), 0.88, 0.8, "dark"),
 )
 
-MODELS: dict[str, tuple[Part, ...]] = {"yusuf": DRAKE, "hooker": ROBOT}
+
+def _still(
+    size: tuple[float, float, float], center: tuple[float, float, float], color: str
+) -> Part:
+    return Part(size, center, 0.0, 0.0, color)
+
+
+TURRET = (  # stone tower, timber frame, battlements and a floating team crystal on top
+    _still((1.9, 0.3, 1.9), (0.0, 0.15, 0.0), "stone_dark"),
+    _still((1.3, 1.6, 1.3), (0.0, 1.1, 0.0), "stone"),
+    *(
+        _still((0.24, 1.7, 0.24), (sx * 0.62, 1.15, sz * 0.62), "wood_dark")
+        for sx in (-1, 1)
+        for sz in (-1, 1)
+    ),
+    _still((1.44, 0.16, 1.44), (0.0, 1.8, 0.0), "wood_dark"),
+    _still((1.7, 0.22, 1.7), (0.0, 2.0, 0.0), "stone_dark"),
+    *(
+        _still((0.36, 0.34, 0.36), (sx * 0.67, 2.28, sz * 0.67), "stone")
+        for sx in (-1, 1)
+        for sz in (-1, 1)
+    ),
+    _still((0.6, 0.16, 0.6), (0.0, 2.19, 0.0), "metal"),  # the crystal's cradle
+    _still((0.46, 0.62, 0.46), (0.0, 2.75, 0.0), "team_glow"),
+    _still((0.26, 0.26, 0.26), (0.0, 3.2, 0.0), "team_glow"),
+    _still((0.05, 0.7, 0.5), (0.67, 1.2, 0.0), "team"),  # banners on two sides
+    _still((0.5, 0.7, 0.05), (0.0, 1.2, 0.67), "team"),
+)
+
+TURRET_RUBBLE = (
+    _still((1.9, 0.3, 1.9), (0.0, 0.15, 0.0), "stone_dark"),
+    _still((1.2, 0.5, 1.0), (-0.1, 0.5, 0.15), "stone"),
+    _still((0.5, 0.35, 0.6), (0.45, 0.45, -0.4), "stone"),
+    _still((0.24, 0.9, 0.24), (-0.62, 0.6, -0.62), "wood_dark"),
+    _still((0.6, 0.3, 0.5), (0.2, 0.82, 0.0), "stone_dark"),
+)
+
+MODELS: dict[str, tuple[Part, ...]] = {"yusuf": DRAKE, "hooker": ROBOT, "turret": TURRET}
+WRECKS: dict[str, tuple[Part, ...]] = {"turret": TURRET_RUBBLE}
+"""What a dead structure leaves behind."""
 MAX_PARTS = max(len(m) for m in (*MODELS.values(), HUMANOID))
 
 LIGHT: Color = (0.93, 0.80, 0.62)
@@ -87,7 +126,7 @@ def model_for(hero: str | None) -> tuple[Part, ...]:
 
 def part_emissive(part: Part) -> float:
     """1 for parts that glow (ignore lighting)."""
-    return 1.0 if part.color == "glow" else 0.0
+    return 1.0 if part.color in ("glow", "team_glow") else 0.0
 
 
 FIXED_COLORS: dict[str, Color] = {
@@ -96,25 +135,33 @@ FIXED_COLORS: dict[str, Color] = {
     "eyes": EYES,
     "metal": METAL,
     "glow": GLOW,
+    "stone": (0.66, 0.64, 0.60),
+    "stone_dark": (0.44, 0.43, 0.42),
+    "wood": (0.58, 0.42, 0.27),
+    "wood_dark": (0.33, 0.23, 0.16),
 }
 
 
 def part_color(part: Part, team_color: Color) -> Color:
     if part.color == "team":
         return team_color
+    if part.color == "team_glow":  # saturated: bloom turns pale colours white
+        brightest = max(team_color)
+        return (team_color[0] / brightest, team_color[1] / brightest, team_color[2] / brightest)
     if part.color == "team_dark":
         return (team_color[0] * 0.72, team_color[1] * 0.72, team_color[2] * 0.72)
     return FIXED_COLORS.get(part.color, DARK)
 
 
 def pose(
-    parts: tuple[Part, ...], x: float, z: float, facing: float, swing: float
+    parts: tuple[Part, ...], x: float, z: float, facing: float, swing: float, y: float = 0.0
 ) -> list[glm.mat4]:
     """Model matrix of every part (for a unit cube centred on the origin).
 
-    facing: radians on the ground plane (0 = +x, towards +z); swing: -1..1 walk phase.
+    facing: radians on the ground plane (0 = +x, towards +z); swing: -1..1 walk phase;
+    y: height of the ground under the unit.
     """
-    base = glm.translate(glm.vec3(x, 0.0, z))
+    base = glm.translate(glm.vec3(x, y, z))
     # Ground angle (towards +z) becomes a rotation about -y in world space.
     base = glm.rotate(base, -facing, glm.vec3(0.0, 1.0, 0.0))
     matrices: list[glm.mat4] = []

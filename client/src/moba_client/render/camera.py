@@ -1,6 +1,7 @@
 """High-angle 3/4 camera looking at a point on the ground."""
 
 import math
+from collections.abc import Callable
 
 from pyglm import glm
 
@@ -12,6 +13,10 @@ FOV = math.radians(30)
 """Narrow field of view: less perspective distortion, a diorama look."""
 MIN_DISTANCE = 10.0
 MAX_DISTANCE = 34.0
+PICK_STEP = 0.05
+"""Ray-march step (world units) when looking for the ground under the cursor."""
+MAX_GROUND = 10.0
+"""No ground is higher than this."""
 
 
 class Camera:
@@ -44,18 +49,32 @@ class Camera:
             y = min(max(y, 0.0), bounds[1])
         self.target = Vec2(x, y)
 
-    def ground_point(self, ndc_x: float, ndc_y: float) -> Vec2 | None:
-        """Where the ray through this screen point (-1..1 each) hits the ground plane."""
+    def ground_point(
+        self,
+        ndc_x: float,
+        ndc_y: float,
+        height_at: Callable[[float, float], float] | None = None,
+    ) -> Vec2 | None:
+        """Where the ray through this screen point (-1..1 each) hits the ground.
+
+        Without `height_at` the ground is the plane y = 0; with it, the ray is marched down
+        until it meets the ground height that function gives (raised floors, steps).
+        """
         inverse = glm.inverse(self.view_proj())
         near = inverse * glm.vec4(ndc_x, ndc_y, -1.0, 1.0)
         far = inverse * glm.vec4(ndc_x, ndc_y, 1.0, 1.0)
         a = glm.vec3(near) / near.w
         b = glm.vec3(far) / far.w
-        direction = b - a
+        direction = glm.normalize(b - a)
         if direction.y >= 0:
             return None
-        t = -a.y / direction.y
-        hit = a + direction * t
+        if height_at is not None:
+            p = a + direction * max(0.0, (a.y - MAX_GROUND) / -direction.y)
+            while p.y > 0.0:
+                if p.y <= height_at(p.x, p.z):
+                    return Vec2(p.x, p.z)
+                p += direction * PICK_STEP
+        hit = a + direction * (-a.y / direction.y)
         return Vec2(hit.x, hit.z)
 
     def to_screen(

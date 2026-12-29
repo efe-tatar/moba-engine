@@ -49,18 +49,24 @@ tests/
 
 - **Flat 2D grid** for all game logic: movement, pathfinding (A*), collision, line of sight.
 - **Coordinates:** 1 cell = 1 world unit. Cell `(x, y)` covers the square `[x, x+1) × [y, y+1)`. Row 0 of a layout is `y = 0`. Outside the grid counts as wall. The client maps `y` to 3D depth.
-- **Cell types:** `.` floor, `#` wall (blocks movement and sight), `~` void (blocks movement but not sight).
+- **Cell types:** `.` floor, `#` wall (blocks movement and sight), `~` void (blocks movement but not sight), `o` obstacle (blocks movement only; projectiles fly over it, for example turret bases).
 - Units have **float positions** on the grid plane and a radius for collision (below 0.5, so they fit through 1-cell corridors).
 - **Pathfinding:** A* on the grid in 8 directions, without cutting past wall corners. The path is then shortened to straight segments the unit's circle can travel. A goal inside a wall moves to the nearest walkable cell. An unreachable goal is replaced by the closest point the unit can reach.
 - **Height is visual only**: blocks, steps and decorations exist only in the client's meshes.
-- Graphics are blocky and Minecraft-like, with textured cubes.
+- Graphics are blocky, high-angle voxel dioramas with textured cubes, warm sun, lanterns and a misty void below.
 - The map file contains:
-  - the grid cells: floor, wall (blocks movement and vision), and later bushes
-  - spawn points for each team
-  - shop points
-  - power-up spawn points
-  - optional spawners (turrets, minions, neutral mobs)
+  - the grid cells: floor, wall, void, obstacle, and later bushes
+  - `teams`: how many teams players are split into (0 = free-for-all)
+  - spawn points, each for one team or for anyone
+  - structures (`[[structures]]`: kind, team, position), such as turrets
+  - three optional **visual layers**, each the size of the layout, that only the client reads:
+    - `heights`: the surface level of each cell, in blocks
+    - `materials`: what each cell is made of (grass, cobblestone, planks, ship deck, dark wood, stone brick, crates, logs)
+    - `decor`: a prop per cell (lanterns, brazier, barrels, half steps, support pillars, masts, ship's wheel, bowsprit, rock spires in the void, team banners)
+  - later: shop points and power-up spawn points
   - which game types the map supports (normal and/or arena)
+- The client adds railings along every walkable edge that drops into the void, tapers the underside of islands and hulls, and scatters sparkles in the abyss.
+- **Sky Bridge** (`sky_bridge`, the default map) is a two-team map: a fort at each end, a plank bridge with two turrets per team, a stone plaza in the middle, and a docked ship you can walk onto from the plaza.
 
 ---
 
@@ -69,7 +75,8 @@ tests/
 - A **player** is a connected person. They have an id, a name, a team, gold, an inventory and a score.
 - A **unit** is something in the world: a hero, minion, turret, mob or projectile. A player *controls* at most one hero unit.
 - Keeping these two separate is what makes hero switching possible: the old hero unit is removed and a new one is created for the same player. Gold and items stay with the player.
-- **Teams:** a team is an id. Free-for-all means each player has their own team.
+- **Teams:** a team is an id. Free-for-all means each player has their own team. On team maps the server puts each new player in the smallest team, and they spawn and respawn at their team's spawns.
+- **Structures** (`data/structures/`) are units that never move: health, a radius and an optional basic attack. A turret shoots the nearest enemy hero in range and stays on its target while that target stays in range. Structures cannot be stunned, slowed or pulled. A destroyed structure stays as a wreck.
 
 ---
 

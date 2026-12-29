@@ -29,6 +29,8 @@ PICK_HEIGHT = 0.55
 """Height of a unit's centre, for clicking on it."""
 PICK_RADIUS = 0.6
 """How far from a unit's centre (in cells) a click still selects it."""
+STRUCTURE_PICK_HEIGHT = 1.4
+STRUCTURE_PICK_RADIUS = 1.2
 RESPAWN_TOTAL = 5.0
 
 
@@ -39,7 +41,8 @@ class GameClient:
         self.bindings = dict(DEFAULT_BINDINGS)
         self.ctx = moderngl.create_context()
         self.renderer = Renderer(self.ctx)
-        self.renderer.hero_ids = conn.data.hero_ids
+        self.renderer.unit_kinds = conn.data.unit_kinds
+        self.renderer.structure_kinds = frozenset(conn.data.structures)
         self.camera = Camera()
         self.camera_locked = False
         self._map_ready = False
@@ -64,7 +67,7 @@ class GameClient:
             dt, last = min(now - last, 0.1), now
             self.conn.update(time.monotonic())
             if self.conn.map is not None and not self._map_ready:
-                self.renderer.set_map(self.conn.map.grid)
+                self.renderer.set_map(self.conn.map)
                 self._map_ready = True
             self.conn.session.snapshots.advance(dt)
             self._update(now, dt)
@@ -117,7 +120,11 @@ class GameClient:
         w, h = glfw.get_framebuffer_size(self.window)
         latest = self.conn.session.snapshots.latest
         data = self.conn.data
-        rects = hud.unit_bars(self.camera, self._units, self.conn.my_unit_id, data, w, h)
+        me_id = self.conn.my_unit_id
+        rects = hud.unit_bars(
+            self.camera, self._units, me_id, data, w, h,
+            lambda u: self.renderer.unit_height(u.id, u.pos),
+        )  # fmt: skip
         if latest is not None:
             rects += hud.ability_bar(latest.me, me, data, w, h)
             rects += hud.death_overlay(latest.me, w, h, RESPAWN_TOTAL)
@@ -179,12 +186,17 @@ class GameClient:
     def _enemy_under_cursor(self) -> UnitView | None:
         mx, my = glfw.get_cursor_pos(self.window)
         w, h = glfw.get_window_size(self.window)
+        me = self._me()
         best: tuple[float, UnitView] | None = None
         for u in self._units:
-            if u.dead or u.id == self.conn.my_unit_id:
+            if u.dead or u.id == self.conn.my_unit_id or (me is not None and u.team == me.team):
                 continue
-            center = self.camera.to_screen(u.pos, PICK_HEIGHT, w, h)
-            edge = self.camera.to_screen(u.pos + Vec2(PICK_RADIUS, 0), PICK_HEIGHT, w, h)
+            structure = hud.is_structure(u, self.conn.data)
+            radius = STRUCTURE_PICK_RADIUS if structure else PICK_RADIUS
+            height = self.renderer.unit_height(u.id, u.pos)
+            height += STRUCTURE_PICK_HEIGHT if structure else PICK_HEIGHT
+            center = self.camera.to_screen(u.pos, height, w, h)
+            edge = self.camera.to_screen(u.pos + Vec2(radius, 0), height, w, h)
             if center is None or edge is None:
                 continue
             radius = abs(edge[0] - center[0])
@@ -198,7 +210,7 @@ class GameClient:
         w, h = glfw.get_window_size(self.window)
         if w == 0 or h == 0:
             return None
-        return self.camera.ground_point(2 * mx / w - 1, 1 - 2 * my / h)
+        return self.camera.ground_point(2 * mx / w - 1, 1 - 2 * my / h, self.renderer.ground_height)
 
     def _update_title(self) -> None:
         keys = " ".join(key_label(self.bindings[a]) for a in ABILITY_ACTIONS)

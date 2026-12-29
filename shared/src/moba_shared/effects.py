@@ -29,6 +29,7 @@ class Visual(IntEnum):
     EMBER = 4
     HOOK = 5
     SHOCKWAVE = 6
+    TURRET_BOLT = 7
 
 
 @dataclass(frozen=True, slots=True)

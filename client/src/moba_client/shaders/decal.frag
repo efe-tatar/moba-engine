@@ -2,6 +2,7 @@
 // Shapes painted on the ground: rings, discs and cones (selection, click markers, areas).
 uniform vec3 u_color;
 uniform float u_alpha;
+uniform float u_intensity;  // above 1: glows
 uniform float u_thickness;  // ring width, as a fraction of the radius
 uniform float u_fill;       // 0 = ring only, 1 = filled disc
 uniform float u_direction;  // cone direction (radians, ground plane)
@@ -23,5 +24,5 @@ void main() {
         shape = max(shape * side, side_line * outer);
     }
     if (shape <= 0.0) discard;
-    f_color = vec4(u_color, shape * u_alpha);
+    f_color = vec4(pow(u_color, vec3(2.2)) * u_intensity, shape * u_alpha);
 }

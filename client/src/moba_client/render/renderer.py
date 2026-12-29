@@ -1,4 +1,4 @@
-"""Draws the world with moderngl: terrain, units, projectiles, ground decals, UI rects."""
+"""Draws the world with moderngl: terrain, props, units, projectiles, ground decals, UI rects."""
 
 import math
 import struct
@@ -13,39 +13,59 @@ from moba_client.interpolation import ProjectileView, UnitView
 from moba_client.render.camera import Camera
 from moba_client.render.hero_model import (
     MAX_PARTS,
+    WRECKS,
     WalkAnimator,
     model_for,
     part_color,
     part_emissive,
     pose,
 )
+from moba_client.render.postfx import PostFX
+from moba_client.render.props import Light, Props, build_props
+from moba_client.render.shadows import ShadowMap
 from moba_client.render.textures import build_atlas
-from moba_client.render.voxels import FACES, build_terrain
+from moba_client.render.voxels import FACES, BlockWorld, build_terrain
 from moba_shared.effects import Visual
 from moba_shared.geometry import Vec2
-from moba_shared.grid import Grid
+from moba_shared.map_data import MapData
 from moba_shared.protocol import UNIT_STUNNED
 
-FOG_COLOR = (0.52, 0.57, 0.64)
-SUN_DIR = glm.normalize(glm.vec3(0.45, 1.0, 0.3))
-SUN_COLOR = (1.0, 0.86, 0.68)
-AMBIENT = (0.46, 0.50, 0.62)
+# Lighting values are linear (HDR); colours written as sRGB are converted with _linear().
+FOG_COLOR = (0.42, 0.50, 0.66)
+"""sRGB colour of the pale mist just below the floor."""
+VOID_COLOR = (0.08, 0.12, 0.26)
+"""sRGB colour of the abyss far below (and the background)."""
+SUN_DIR = glm.normalize(glm.vec3(0.55, 1.0, 0.35))
+SUN_COLOR = (1.55, 1.25, 0.92)
+AMBIENT = (0.20, 0.24, 0.36)
+EMISSIVE_BOOST = 4.0
+"""Glowing parts are this bright, so they bloom."""
 TEAM_COLORS = (
-    (0.86, 0.20, 0.24), (0.24, 0.66, 0.30), (0.26, 0.40, 0.85), (0.95, 0.55, 0.20),
+    (0.26, 0.45, 0.90), (0.86, 0.22, 0.24), (0.24, 0.66, 0.30), (0.95, 0.55, 0.20),
     (0.58, 0.24, 0.72), (0.26, 0.78, 0.90), (0.92, 0.30, 0.86),
 )  # fmt: skip
 MAX_INSTANCES = 64 * MAX_PARTS + 256
 INSTANCE_FLOATS = 20  # mat4 + rgba (a = emissive)
 MAX_RECTS = 512
+MAX_LIGHTS = 32
+"""Must match lighting.glsl."""
+PROJECTILE_HEIGHT = 0.6
 PROJECTILE_LOOKS: dict[int, tuple[float, tuple[float, float, float]]] = {
     Visual.FIREBALL: (0.20, (1.0, 0.55, 0.15)),
     Visual.FIRE_SPIT: (0.32, (1.0, 0.78, 0.25)),
     Visual.HOOK: (0.30, (0.55, 0.57, 0.62)),
+    Visual.TURRET_BOLT: (0.30, (0.75, 0.90, 1.0)),
 }
+"""Visual -> (cube size, colour) for projectiles."""
+TURRET_SHOT_HEIGHT = 2.4
+"""Turret bolts start at the crystal and drop to hit height on the way."""
 CHAIN_LINK_SPACING = 0.3
 STUN_STARS = 3
 STUN_HEIGHT = 1.5
-"""Visual -> (cube size, colour) for projectiles."""
+HEIGHT_FOLLOW = 14.0
+"""How fast a unit's drawn height catches up with the ground under it (per second)."""
+CRYSTAL_LIGHT = 3.2
+"""Strength of the light a structure's team crystal casts."""
 
 type RGBA = tuple[float, float, float, float]
 
@@ -61,6 +81,8 @@ class Decal:
     fill: float = 0.0
     direction: float = 0.0
     half_angle: float = math.pi
+    intensity: float = 1.0
+    """Above 1 the decal glows (bloom)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +92,10 @@ class Rect:
     w: float
     h: float
     color: RGBA
+
+
+def _linear(c: tuple[float, float, float]) -> tuple[float, float, float]:
+    return (c[0] ** 2.2, c[1] ** 2.2, c[2] ** 2.2)
 
 
 def team_color(team: int) -> tuple[float, float, float]:
@@ -99,13 +125,21 @@ class Renderer:
     def __init__(self, ctx: moderngl.Context) -> None:
         self.ctx = ctx
         self.walk = WalkAnimator()
-        self.hero_ids: tuple[str, ...] = ()
-        """GameData.hero_ids, to turn UnitView.hero indexes into model names."""
+        self.unit_kinds: tuple[str, ...] = ()
+        """GameData.unit_kinds, to turn UnitView.kind indexes into model names."""
+        self.structure_kinds: frozenset[str] = frozenset()
+        """Kinds that are structures: they do not turn, and leave a wreck when destroyed."""
+        self.world: BlockWorld | None = None
         self._time = 0.0
+        self._heights: dict[int, float] = {}
         self._terrain_prog = self._program("terrain")
         self._unit_prog = self._program("unit")
         self._decal_prog = self._program("decal")
         self._ui_prog = self._program("ui")
+        self._shadow_terrain_prog = self._program("shadow_terrain", "shadow")
+        self._shadow_unit_prog = self._program("shadow_unit", "shadow")
+        self.shadows = ShadowMap(ctx)
+        self.post = PostFX(ctx, _shader)
 
         atlas = build_atlas()[::-1].copy()  # OpenGL textures start at the bottom row
         self._atlas = ctx.texture((atlas.shape[1], atlas.shape[0]), 4, atlas.tobytes())
@@ -113,16 +147,14 @@ class Renderer:
         self._atlas.repeat_x = self._atlas.repeat_y = False
 
         self._terrain_vao: moderngl.VertexArray | None = None
-        cube = ctx.buffer(_cube_vertices())
+        self._terrain_shadow_vao: moderngl.VertexArray | None = None
+        self._cube = ctx.buffer(_cube_vertices())
         self._instances = ctx.buffer(reserve=MAX_INSTANCES * INSTANCE_FLOATS * 4, dynamic=True)
-        self._unit_vao = _vertex_array(
-            ctx,
-            self._unit_prog,
-            [
-                (cube, "3f 3f", "in_pos", "in_normal"),
-                (self._instances, "16f 4f/i", "i_model", "i_color"),
-            ],
-        )
+        self._unit_vao, self._unit_shadow_vao = self._box_vaos(self._instances)
+        self._instance_count = 0
+        self._props_vao: moderngl.VertexArray | None = None
+        self._props_shadow_vao: moderngl.VertexArray | None = None
+        self._props = Props([], [])
         quad = ctx.buffer(np.array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1], "f4").tobytes())
         self._decal_vao = _vertex_array(ctx, self._decal_prog, [(quad, "2f", "in_quad")])
         corners = ctx.buffer(np.array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], "f4").tobytes())
@@ -133,13 +165,51 @@ class Renderer:
             [(corners, "2f", "in_corner"), (self._rects, "4f 4f/i", "i_rect", "i_color")],
         )
 
-    def set_map(self, grid: Grid) -> None:
-        vertices = self.ctx.buffer(build_terrain(grid).tobytes())
+    def _box_vaos(
+        self, instances: moderngl.Buffer
+    ) -> tuple[moderngl.VertexArray, moderngl.VertexArray]:
+        """Instanced boxes: one VAO to draw them lit, one for the shadow map."""
+        lit = _vertex_array(
+            self.ctx,
+            self._unit_prog,
+            [
+                (self._cube, "3f 3f", "in_pos", "in_normal"),
+                (instances, "16f 4f/i", "i_model", "i_color"),
+            ],
+        )
+        shadow = _vertex_array(
+            self.ctx,
+            self._shadow_unit_prog,
+            [(self._cube, "3f 12x", "in_pos"), (instances, "16f 16x/i", "i_model")],
+        )
+        return lit, shadow
+
+    def set_map(self, map_data: MapData) -> None:
+        self.world = BlockWorld(map_data)
+        vertices = self.ctx.buffer(build_terrain(map_data).tobytes())
         self._terrain_vao = _vertex_array(
             self.ctx,
             self._terrain_prog,
             [(vertices, "3f 2f 3f 1f", "in_pos", "in_uv", "in_normal", "in_ao")],
         )
+        self._terrain_shadow_vao = _vertex_array(
+            self.ctx, self._shadow_terrain_prog, [(vertices, "3f 24x", "in_pos")]
+        )
+        self._props = build_props(self.world, list(TEAM_COLORS))
+        data = bytearray()
+        for b in self._props.boxes:
+            data += b.matrix.to_bytes() + struct.pack("4f", *b.color, b.emissive)
+        if data:
+            buffer = self.ctx.buffer(bytes(data))
+            self._props_vao, self._props_shadow_vao = self._box_vaos(buffer)
+        self.shadows.fit(map_data.grid.width, map_data.grid.height, SUN_DIR)
+
+    def ground_height(self, x: float, z: float) -> float:
+        return self.world.surface(x, z) if self.world else 0.0
+
+    def unit_height(self, unit_id: int, pos: Vec2) -> float:
+        """Height a unit is drawn at (eased, so steps and slopes do not snap)."""
+        return self._heights.get(unit_id, self.ground_height(pos.x, pos.y))
 
     def draw(
         self,
@@ -148,51 +218,134 @@ class Renderer:
         projectiles: list[ProjectileView],
         decals: list[Decal],
         dt: float,
+        target: moderngl.Framebuffer | None = None,
     ) -> None:
+        """Draw the world into `target` (default: the window)."""
         self._time += dt
+        target = target or self.ctx.screen
+        self.post.resize(*target.size)
+        assert self.post.scene is not None
+        self._follow_ground(units, dt)
+        self._fill_instances(units, projectiles, dt)
+
+        self._shadow_pass()
+        self._scene_pass(camera, self._lights(units))
+        self._decal_pass(camera, decals)
+        self.post.finish(target)  # bloom, tone mapping, grading -> target
+
+    def _follow_ground(self, units: list[UnitView], dt: float) -> None:
+        ease = min(1.0, dt * HEIGHT_FOLLOW)
+        heights: dict[int, float] = {}
+        for u in units:
+            ground = self.ground_height(u.pos.x, u.pos.y)
+            old = self._heights.get(u.id, ground)
+            heights[u.id] = old + (ground - old) * ease
+        self._heights = heights
+
+    def _lights(self, units: list[UnitView]) -> list[Light]:
+        lights = list(self._props.lights)
+        for u in units:
+            if not u.dead and self._kind(u) in self.structure_kinds:
+                c = team_color(u.team)
+                color = (c[0] * CRYSTAL_LIGHT, c[1] * CRYSTAL_LIGHT, c[2] * CRYSTAL_LIGHT)
+                y = self.unit_height(u.id, u.pos) + TURRET_SHOT_HEIGHT
+                lights.append(Light((u.pos.x, y, u.pos.y), color, 5.0))
+        return lights[:MAX_LIGHTS]
+
+    def _shadow_pass(self) -> None:
+        """Depth of everything as seen from the sun."""
         ctx = self.ctx
-        ctx.clear(*FOG_COLOR)
+        light_vp = self.shadows.view_proj.to_bytes()
+        self.shadows.fbo.use()
+        self.shadows.fbo.clear(depth=1.0)
+        ctx.enable(moderngl.DEPTH_TEST)
+        ctx.disable(moderngl.CULL_FACE)
+        _write(self._shadow_terrain_prog, "u_light_view_proj", light_vp)
+        _write(self._shadow_unit_prog, "u_light_view_proj", light_vp)
+        if self._terrain_shadow_vao is not None:
+            self._terrain_shadow_vao.render()
+        if self._props_shadow_vao is not None:
+            self._props_shadow_vao.render(instances=len(self._props.boxes))
+        if self._instance_count:
+            self._unit_shadow_vao.render(instances=self._instance_count)
+
+    def _scene_pass(self, camera: Camera, lights: list[Light]) -> None:
+        """Terrain, props and units, lit and shadowed, into the HDR target."""
+        ctx = self.ctx
+        scene = self.post.scene
+        assert scene is not None
+        light_vp = self.shadows.view_proj.to_bytes()
+        scene.use()
+        scene.clear(*_linear(VOID_COLOR), 1.0)
         ctx.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
         view_proj = camera.view_proj().to_bytes()
         eye = camera.eye().to_bytes()
+        positions = bytearray()
+        colors = bytearray()
+        for light in lights:
+            positions += struct.pack("4f", *light.pos, light.radius)
+            colors += struct.pack("3f", *light.color)
+        positions += bytes(16 * (MAX_LIGHTS - len(lights)))
+        colors += bytes(12 * (MAX_LIGHTS - len(lights)))
+        self.shadows.texture.use(1)
         for prog in (self._terrain_prog, self._unit_prog):
             _write(prog, "u_view_proj", view_proj)
             _write(prog, "u_eye", eye)
             _write(prog, "u_sun_dir", SUN_DIR.to_bytes())
             _write(prog, "u_sun_color", struct.pack("3f", *SUN_COLOR))
             _write(prog, "u_ambient", struct.pack("3f", *AMBIENT))
-            _write(prog, "u_fog_color", struct.pack("3f", *FOG_COLOR))
+            _write(prog, "u_fog_color", struct.pack("3f", *_linear(FOG_COLOR)))
+            _write(prog, "u_void_color", struct.pack("3f", *_linear(VOID_COLOR)))
+            _write(prog, "u_shadow_map", struct.pack("i", 1))
+            _write(prog, "u_light_view_proj", light_vp)
+            _write(prog, "u_shadow_texel", struct.pack("f", self.shadows.texel))
+            _write(prog, "u_light_count", struct.pack("i", len(lights)))
+            _write(prog, "u_light_pos", bytes(positions))
+            _write(prog, "u_light_color", bytes(colors))
+        _write(self._unit_prog, "u_emissive_boost", struct.pack("f", EMISSIVE_BOOST))
 
         if self._terrain_vao is not None:
             self._atlas.use(0)
             _write(self._terrain_prog, "u_atlas", struct.pack("i", 0))
             self._terrain_vao.render()
+        if self._props_vao is not None:
+            self._props_vao.render(instances=len(self._props.boxes))
+        if self._instance_count:
+            self._unit_vao.render(instances=self._instance_count)
 
-        self._draw_instances(units, projectiles, dt)
-
+    def _decal_pass(self, camera: Camera, decals: list[Decal]) -> None:
+        """Shapes painted on the ground, blended over the scene."""
+        ctx = self.ctx
+        scene = self.post.scene
+        assert scene is not None
         ctx.disable(moderngl.CULL_FACE)  # decal quads are flat; draw both sides
         ctx.enable(moderngl.BLEND)
-        ctx.fbo.depth_mask = False
-        _write(self._decal_prog, "u_view_proj", view_proj)
+        scene.depth_mask = False
+        _write(self._decal_prog, "u_view_proj", camera.view_proj().to_bytes())
         for d in decals:
             prog = self._decal_prog
             _write(prog, "u_center", struct.pack("2f", d.x, d.z))
             _write(prog, "u_radius", struct.pack("f", d.radius))
+            _write(prog, "u_height", struct.pack("f", self.ground_height(d.x, d.z)))
             _write(prog, "u_color", struct.pack("3f", *d.color))
             _write(prog, "u_alpha", struct.pack("f", d.alpha))
+            _write(prog, "u_intensity", struct.pack("f", d.intensity))
             _write(prog, "u_thickness", struct.pack("f", d.thickness))
             _write(prog, "u_fill", struct.pack("f", d.fill))
             _write(prog, "u_direction", struct.pack("f", d.direction))
             _write(prog, "u_half_angle", struct.pack("f", d.half_angle))
             self._decal_vao.render()
-        ctx.fbo.depth_mask = True
+        scene.depth_mask = True
         ctx.disable(moderngl.BLEND)
 
-    def draw_ui(self, rects: list[Rect], width: int, height: int) -> None:
+    def draw_ui(
+        self, rects: list[Rect], width: int, height: int, target: moderngl.Framebuffer | None = None
+    ) -> None:
         """Flat rectangles over everything, in window pixels."""
         if not rects:
             return
         ctx = self.ctx
+        (target or ctx.screen).use()
         ctx.disable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
         ctx.enable(moderngl.BLEND)
         data = bytearray()
@@ -203,76 +356,105 @@ class Renderer:
         self._ui_vao.render(instances=min(len(rects), MAX_RECTS))
         ctx.disable(moderngl.BLEND)
 
-    def _draw_instances(
+    def _kind(self, u: UnitView) -> str | None:
+        return self.unit_kinds[u.kind - 1] if 0 < u.kind <= len(self.unit_kinds) else None
+
+    def _fill_instances(
         self, units: list[UnitView], projectiles: list[ProjectileView], dt: float
     ) -> None:
+        """Pose every unit and projectile into the instance buffer."""
         self.walk.forget_except({u.id for u in units})
         data = bytearray()
         count = 0
         for u in units:
-            if u.dead:
+            kind = self._kind(u)
+            structure = kind in self.structure_kinds
+            if u.dead and not (structure and kind in WRECKS):
                 continue
-            hero = self.hero_ids[u.hero - 1] if 0 < u.hero <= len(self.hero_ids) else None
-            parts = model_for(hero)
+            parts = WRECKS[kind or ""] if u.dead else model_for(kind)
             if count + len(parts) > MAX_INSTANCES:
                 break
-            swing = self.walk.update(u.id, u.pos.x, u.pos.y, dt)
+            swing = 0.0 if structure else self.walk.update(u.id, u.pos.x, u.pos.y, dt)
+            facing = 0.0 if structure else u.facing
+            y = self.unit_height(u.id, u.pos)
             color = team_color(u.team)
             for part, matrix in zip(
-                parts, pose(parts, u.pos.x, u.pos.y, u.facing, swing), strict=True
+                parts, pose(parts, u.pos.x, u.pos.y, facing, swing, y), strict=True
             ):
                 data += matrix.to_bytes()
                 data += struct.pack("4f", *part_color(part, color), part_emissive(part))
                 count += 1
             if u.flags & UNIT_STUNNED:
-                count += self._stun_stars(data, u)
-        positions = {u.id: u.pos for u in units if not u.dead}
+                count += self._stun_stars(data, u, y)
+        count = self._fill_projectiles(data, count, units, projectiles)
+        if count:
+            self._instances.write(bytes(data))
+        self._instance_count = count
+
+    def _fill_projectiles(
+        self,
+        data: bytearray,
+        count: int,
+        units: list[UnitView],
+        projectiles: list[ProjectileView],
+    ) -> int:
+        owners = {u.id: u for u in units if not u.dead}
         for p in projectiles:
             if count >= MAX_INSTANCES - 64:
                 break
-            if p.visual == Visual.HOOK and p.owner in positions:
-                count += self._chain(data, positions[p.owner], p.pos)
+            owner = owners.get(p.owner)
+            y = self._projectile_height(p, owner)
+            if p.visual == Visual.HOOK and owner is not None:
+                start = glm.vec3(owner.pos.x, self.unit_height(owner.id, owner.pos), owner.pos.y)
+                count += self._chain(data, start + glm.vec3(0, PROJECTILE_HEIGHT, 0), p.pos, y)
             size, color = PROJECTILE_LOOKS.get(p.visual, (0.2, (1.0, 1.0, 1.0)))
+            m = glm.translate(glm.vec3(p.pos.x, y, p.pos.y))
             if p.visual == Visual.HOOK:  # a hook does not spin: it points where it flies
-                m = glm.translate(glm.vec3(p.pos.x, 0.6, p.pos.y))
                 data += glm.scale(m, glm.vec3(size, size * 0.5, size)).to_bytes()
                 data += struct.pack("4f", *color, 0.0)
                 count += 1
                 continue
-            spin = self._time * 9.0 + p.id
-            m = glm.translate(glm.vec3(p.pos.x, 0.6, p.pos.y))
-            m = glm.rotate(m, spin, glm.normalize(glm.vec3(1.0, 1.0, 0.3)))
+            m = glm.rotate(m, self._time * 9.0 + p.id, glm.normalize(glm.vec3(1.0, 1.0, 0.3)))
             data += glm.scale(m, glm.vec3(size)).to_bytes()
             data += struct.pack("4f", *color, 1.0)
             count += 1
-        if count:
-            self._instances.write(bytes(data))
-            self._unit_vao.render(instances=count)
+        return count
 
-    def _chain(self, data: bytearray, start: Vec2, end: Vec2) -> int:
+    def _projectile_height(self, p: ProjectileView, owner: UnitView | None) -> float:
+        """Flies at the height it was thrown from; turret bolts dive from the crystal."""
+        if owner is None:
+            return self.ground_height(p.pos.x, p.pos.y) + PROJECTILE_HEIGHT
+        base = self.unit_height(owner.id, owner.pos)
+        if self._kind(owner) in self.structure_kinds:
+            dist = owner.pos.distance_to(p.pos)
+            drop = min(1.0, dist / 4.0)
+            return base + TURRET_SHOT_HEIGHT + (PROJECTILE_HEIGHT - TURRET_SHOT_HEIGHT) * drop
+        return base + PROJECTILE_HEIGHT
+
+    def _chain(self, data: bytearray, start: glm.vec3, end: Vec2, end_y: float) -> int:
         """Small links from the thrower to its hook."""
-        length = start.distance_to(end)
-        links = min(48, int(length / CHAIN_LINK_SPACING))
+        stop = glm.vec3(end.x, end_y, end.y)
+        links = min(48, int(glm.distance(start, stop) / CHAIN_LINK_SPACING))
         for i in range(1, links):
-            p = start + (end - start) * (i / links)
-            m = glm.translate(glm.vec3(p.x, 0.6, p.y))
-            data += glm.scale(m, glm.vec3(0.08)).to_bytes()
+            p = glm.mix(start, stop, i / links)
+            data += glm.scale(glm.translate(p), glm.vec3(0.08)).to_bytes()
             data += struct.pack("4f", 0.35, 0.36, 0.40, 0.0)
         return max(0, links - 1)
 
-    def _stun_stars(self, data: bytearray, u: UnitView) -> int:
+    def _stun_stars(self, data: bytearray, u: UnitView, y: float) -> int:
         for i in range(STUN_STARS):
             angle = self._time * 4.0 + i * math.tau / STUN_STARS
             x, z = u.pos.x + math.cos(angle) * 0.3, u.pos.y + math.sin(angle) * 0.3
-            m = glm.translate(glm.vec3(x, STUN_HEIGHT, z))
+            m = glm.translate(glm.vec3(x, y + STUN_HEIGHT, z))
             m = glm.rotate(m, self._time * 6.0, glm.vec3(0.0, 1.0, 0.0))
             data += glm.scale(m, glm.vec3(0.11)).to_bytes()
             data += struct.pack("4f", 1.0, 0.9, 0.3, 1.0)
         return STUN_STARS
 
-    def _program(self, name: str) -> moderngl.Program:
+    def _program(self, name: str, fragment: str | None = None) -> moderngl.Program:
         return self.ctx.program(
-            vertex_shader=_shader(f"{name}.vert"), fragment_shader=_shader(f"{name}.frag")
+            vertex_shader=_shader(f"{name}.vert"),
+            fragment_shader=_shader(f"{fragment or name}.frag"),
         )
 
 

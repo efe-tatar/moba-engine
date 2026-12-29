@@ -4,6 +4,7 @@ Format:
 
     name = "Test Arena"
     modes = ["arena"]
+    teams = 2           # optional: players are split into this many teams (0 = free-for-all)
     layout = '''
     #####
     #...#
@@ -15,23 +16,41 @@ Format:
     y = 1.5
     team = 0      # optional: team slot index; leave out for a spawn any team can use
 
-Layout characters: `.` floor, `#` wall, `~` void. Row 0 is y = 0.
+    [[structures]]
+    kind = "turret"     # id of a file in data/structures
+    team = 0
+    x = 4.0
+    y = 2.0
+
+Layout characters: `.` floor, `#` wall, `~` void, `o` obstacle. Row 0 is y = 0.
+
+Optional visual layers, the same size as the layout. Only the client draws them; game logic
+never looks at them (height is visual only):
+
+    heights    one digit per cell: the level of its surface in blocks (`.` = 0)
+    materials  one character per cell, what the block is made of (`.` = the default)
+    decor      one character per cell, a prop drawn there (`.` = nothing)
+
+The client decides what each material and decor character looks like.
 """
 
 import hashlib
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from moba_shared.geometry import Vec2
 from moba_shared.grid import Cell, Grid
 
-LAYOUT_CHARS = {".": Cell.FLOOR, "#": Cell.WALL, "~": Cell.VOID}
+LAYOUT_CHARS = {".": Cell.FLOOR, "#": Cell.WALL, "~": Cell.VOID, "o": Cell.OBSTACLE}
+EMPTY = "."
+"""In the visual layers: the default material, no decor, or height 0."""
 
 SPAWN_CLEARANCE = 0.45
 """A spawn point must leave this much room around it."""
+MAX_TEAMS = 8
 
 
 _MAP_ID = re.compile(r"[a-z0-9_]{1,64}")
@@ -55,6 +74,41 @@ class SpawnPoint:
 
 
 @dataclass(frozen=True, slots=True)
+class StructurePlacement:
+    kind: str
+    """Id of a structure in the game data (data/structures)."""
+    team: int
+    pos: Vec2
+
+
+@dataclass(frozen=True, slots=True)
+class MapLook:
+    """Visual layers, one character per cell (row-major, like the grid)."""
+
+    width: int
+    height: int
+    heights: bytes
+    materials: str
+    decor: str
+
+    def level(self, cx: int, cy: int) -> int:
+        """Surface level of a cell, in blocks (0 outside the map)."""
+        if 0 <= cx < self.width and 0 <= cy < self.height:
+            return self.heights[cy * self.width + cx]
+        return 0
+
+    def material(self, cx: int, cy: int) -> str:
+        if 0 <= cx < self.width and 0 <= cy < self.height:
+            return self.materials[cy * self.width + cx]
+        return EMPTY
+
+    def prop(self, cx: int, cy: int) -> str:
+        if 0 <= cx < self.width and 0 <= cy < self.height:
+            return self.decor[cy * self.width + cx]
+        return EMPTY
+
+
+@dataclass(frozen=True, slots=True)
 class MapData:
     name: str
     modes: tuple[str, ...]
@@ -62,6 +116,10 @@ class MapData:
     spawns: tuple[SpawnPoint, ...]
     content_hash: str
     """Identifies the exact map contents; server and client must have the same."""
+    teams: int = 0
+    """Number of teams players are split into; 0 = free-for-all."""
+    structures: tuple[StructurePlacement, ...] = ()
+    look: MapLook = field(default_factory=lambda: MapLook(0, 0, b"", "", ""))
 
 
 def load_map(path: Path) -> MapData:
@@ -81,19 +139,35 @@ def parse_map(text: str) -> MapData:
     if not isinstance(name, str):
         raise MapError("'name' must be a string")
     modes = _list_of(doc, "modes", str)
+    teams = doc.get("teams", 0)
+    if not isinstance(teams, int) or isinstance(teams, bool) or not 0 <= teams <= MAX_TEAMS:
+        raise MapError(f"'teams' must be an integer from 0 to {MAX_TEAMS}")
     grid = _parse_layout(doc.get("layout"))
-    spawns = tuple(_parse_spawn(s, grid) for s in _tables(doc, "spawns"))
+    spawns = tuple(_parse_spawn(s, grid, teams) for s in _tables(doc, "spawns"))
+    structures = tuple(_parse_structure(s, teams) for s in _tables(doc, "structures"))
+    look = MapLook(
+        grid.width,
+        grid.height,
+        bytes(int(ch) if ch != EMPTY else 0 for ch in _layer(doc, "heights", grid, digits=True)),
+        _layer(doc, "materials", grid),
+        _layer(doc, "decor", grid),
+    )
     normalized = text.replace("\r\n", "\n").encode()  # same hash whatever the line endings
     content_hash = hashlib.sha256(normalized).hexdigest()[:16]
-    return MapData(name, tuple(modes), grid, spawns, content_hash)
+    return MapData(name, tuple(modes), grid, spawns, content_hash, teams, structures, look)
+
+
+def _rows(text: object, key: str) -> list[str]:
+    if not isinstance(text, str):
+        raise MapError(f"{key!r} must be a string")
+    rows = [row.strip() for row in text.strip().splitlines()]
+    if not rows or not rows[0]:
+        raise MapError(f"{key} is empty")
+    return rows
 
 
 def _parse_layout(layout: object) -> Grid:
-    if not isinstance(layout, str):
-        raise MapError("'layout' must be a string")
-    rows = [row.strip() for row in layout.strip().splitlines()]
-    if not rows or not rows[0]:
-        raise MapError("layout is empty")
+    rows = _rows(layout, "layout")
     width = len(rows[0])
     cells = bytearray()
     for y, row in enumerate(rows):
@@ -106,16 +180,55 @@ def _parse_layout(layout: object) -> Grid:
     return Grid(width, len(rows), bytes(cells))
 
 
-def _parse_spawn(table: dict[str, Any], grid: Grid) -> SpawnPoint:
-    x, y, team = table.get("x"), table.get("y"), table.get("team")
-    if not isinstance(x, int | float) or not isinstance(y, int | float):
-        raise MapError("each spawn needs numeric 'x' and 'y'")
-    if team is not None and not isinstance(team, int):
-        raise MapError("spawn 'team' must be an integer")
-    pos = Vec2(float(x), float(y))
+def _layer(doc: dict[str, Any], key: str, grid: Grid, digits: bool = False) -> str:
+    """A visual layer as one string of width*height characters ('.' everywhere if absent)."""
+    if key not in doc:
+        return EMPTY * (grid.width * grid.height)
+    rows = _rows(doc[key], key)
+    if len(rows) != grid.height or any(len(r) != grid.width for r in rows):
+        raise MapError(f"{key!r} must have the layout's size ({grid.width}x{grid.height})")
+    out = "".join(rows)
+    if digits and any(ch != EMPTY and not ch.isdigit() for ch in out):
+        raise MapError(f"{key!r} may only contain digits and '.'")
+    if not out.isascii() or not out.isprintable():
+        raise MapError(f"{key!r} may only contain printable ASCII characters")
+    return out
+
+
+def _parse_spawn(table: dict[str, Any], grid: Grid, teams: int) -> SpawnPoint:
+    pos = _position(table, "spawn")
+    team = table.get("team")
+    if team is not None:
+        _check_team(team, teams, "spawn")
     if not grid.circle_clear(pos, SPAWN_CLEARANCE):
         raise MapError(f"spawn at ({pos.x}, {pos.y}) is not on open floor")
     return SpawnPoint(pos, team)
+
+
+def _parse_structure(table: dict[str, Any], teams: int) -> StructurePlacement:
+    if teams == 0:
+        raise MapError("structures belong to a team: set 'teams' first")
+    kind = table.get("kind")
+    if not isinstance(kind, str) or not _MAP_ID.fullmatch(kind):
+        raise MapError("each structure needs a 'kind' (a structure id)")
+    team = table.get("team")
+    _check_team(team, teams, "structure")
+    assert isinstance(team, int)
+    return StructurePlacement(kind, team, _position(table, "structure"))
+
+
+def _position(table: dict[str, Any], what: str) -> Vec2:
+    x, y = table.get("x"), table.get("y")
+    if not isinstance(x, int | float) or not isinstance(y, int | float):
+        raise MapError(f"each {what} needs numeric 'x' and 'y'")
+    return Vec2(float(x), float(y))
+
+
+def _check_team(team: object, teams: int, what: str) -> None:
+    if not isinstance(team, int) or isinstance(team, bool):
+        raise MapError(f"{what} 'team' must be an integer")
+    if teams and not 0 <= team < teams:
+        raise MapError(f"{what} team {team} does not exist (the map has {teams} teams)")
 
 
 def _list_of[T](doc: dict[str, Any], key: str, kind: type[T]) -> list[T]:

@@ -22,7 +22,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="MOBA dedicated server")
     parser.add_argument("--host", default="0.0.0.0", help="address to listen on")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--map", default="test_arena", help="map id (file name in data/maps)")
+    parser.add_argument("--map", default="sky_bridge", help="map id (file name in data/maps)")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")

@@ -66,6 +66,7 @@ class Client:
     unit_id: int
     last_heard: float
     last_order_seq: int = 0
+    team: int = 0
     respawn_at: float | None = None
     """Simulation time of the hero's respawn, while it is dead."""
 
@@ -86,6 +87,11 @@ class GameServer:
         self.map_id = map_id
         self.data = data
         self.sim = Simulation(map_data, data)
+        for placed in map_data.structures:
+            structure = data.structures.get(placed.kind)
+            if structure is None:
+                raise ValueError(f"map {map_id!r} uses unknown structure {placed.kind!r}")
+            self.sim.spawn_structure(structure, placed.team, placed.pos)
         self.clients: dict[Address, Client] = {}
         self.max_players = max_players
         self.timeout = timeout
@@ -168,9 +174,10 @@ class GameServer:
         player_id = self._next_player_id
         self._next_player_id += 1
         hero = self.data.heroes.get(hero_id) or self.data.heroes[self.data.hero_ids[0]]
-        unit = self.sim.spawn_hero(hero, team=player_id, pos=self._spawn_point())  # free-for-all
+        team = self._pick_team(player_id)
+        unit = self.sim.spawn_hero(hero, team=team, pos=self._spawn_point(team))
         name = _clean_name(requested_name) or f"Player {player_id}"
-        client = Client(addr, player_id, name, unit.id, last_heard=now)
+        client = Client(addr, player_id, name, unit.id, last_heard=now, team=team)
         self.clients[addr] = client
         log.info("%s joined as %s from %s:%d (player %d)", name, hero.name, *addr, player_id)
         return client
@@ -199,8 +206,21 @@ class GameServer:
 
     # --- rules ----------------------------------------------------------------------------
 
-    def _spawn_point(self) -> Vec2:
+    def _pick_team(self, player_id: int) -> int:
+        """The smallest team on team maps (lowest first on ties); everyone alone otherwise."""
+        teams = self.sim.map.teams
+        if teams == 0:
+            return player_id  # free-for-all: structures never exist on these maps
+        sizes = [0] * teams
+        for c in self.clients.values():
+            sizes[c.team] += 1
+        return sizes.index(min(sizes))
+
+    def _spawn_point(self, team: int) -> Vec2:
+        """Team maps: the team's own spawns. Free-for-all: take turns through every spawn."""
         spawns = self.sim.map.spawns
+        if self.sim.map.teams:
+            spawns = tuple(s for s in spawns if s.team == team) or spawns
         spawn = spawns[self._next_spawn % len(spawns)]
         self._next_spawn += 1
         return spawn.pos
@@ -211,24 +231,33 @@ class GameServer:
             client = by_unit.get(unit_id)
             if client is not None:
                 client.respawn_at = self.sim.time + RESPAWN_TIME
-                killer = by_unit.get(killer_id)
-                log.info("%s was killed by %s", client.name, killer.name if killer else "?")
+                log.info("%s was killed by %s", client.name, self._name_of(killer_id, by_unit))
         for client in self.clients.values():
             if client.respawn_at is not None and self.sim.time >= client.respawn_at:
                 client.respawn_at = None
-                self.sim.respawn(client.unit_id, self._spawn_point())
+                self.sim.respawn(client.unit_id, self._spawn_point(client.team))
+
+    def _name_of(self, unit_id: int, by_unit: dict[int, Client]) -> str:
+        client = by_unit.get(unit_id)
+        if client is not None:
+            return client.name
+        unit = self.sim.units.get(unit_id)
+        structure = self.data.structures.get(unit.structure or "") if unit else None
+        return structure.name if structure else "?"
 
     # --- snapshots ------------------------------------------------------------------------
 
     def _unit_state(self, u: Unit) -> UnitState:
-        hero = self.data.hero_ids.index(u.hero) + 1 if u.hero in self.data.heroes else 0
+        kind_id = u.hero or u.structure
+        kinds = self.data.unit_kinds
+        kind = kinds.index(kind_id) + 1 if kind_id in kinds else 0
         resources = tuple(
             ResourceState(self.data.resource_ids.index(p.resource), int(p.value), int(p.max))
             for p in u.pools
             if p.resource in self.data.resources
         )
         return UnitState(
-            u.id, u.team, hero, self._flags(u), u.pos, u.facing,
+            u.id, u.team, kind, self._flags(u), u.pos, u.facing,
             math.ceil(u.health), math.ceil(u.max_health), resources,
         )  # fmt: skip
 

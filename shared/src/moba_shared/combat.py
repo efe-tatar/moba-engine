@@ -132,7 +132,9 @@ def run_effect(sim: "Simulation", effect: Effect, ctx: CastContext) -> None:
             _pull(sim, ctx, speed)
         case SpeedChange() | Stun() | EmpowerAttack():
             target = _status_target(sim, ctx)
-            if target is not None:
+            if target is not None and (
+                target.structure is None or isinstance(effect, EmpowerAttack)
+            ):
                 _apply_status(sim, target, effect)
         case Delay():
             sim.schedule(sim.time + effect.seconds, effect.effects, ctx)
@@ -176,8 +178,8 @@ def _status_target(sim: "Simulation", ctx: CastContext) -> Unit | None:
 
 def _pull(sim: "Simulation", ctx: CastContext, speed: float) -> None:
     target, caster = sim.living(ctx.target), sim.living(ctx.caster)
-    if target is None or caster is None or target is caster:
-        return
+    if target is None or caster is None or target is caster or target.structure is not None:
+        return  # structures cannot be moved
     offset = target.pos - caster.pos
     distance = offset.length()
     gap = caster.radius + target.radius + PULL_GAP
@@ -386,9 +388,6 @@ def update_projectile(sim: "Simulation", p: LiveProjectile) -> bool:
 
         p.pos = p.pos + p.direction * step
         p.remaining -= step
-        cx, cy = math.floor(p.pos.x), math.floor(p.pos.y)
-        if p.remaining <= 0 or sim.map.grid.cell(cx, cy) is Cell.WALL:
-            return False  # out of range, hit a wall or left the map (void does not stop it)
         for unit in list(sim.units.values()):
             if unit.dead or unit.team == p.team or unit.id in p.hit:
                 continue
@@ -396,6 +395,9 @@ def update_projectile(sim: "Simulation", p: LiveProjectile) -> bool:
                 _hit(sim, p, unit)
                 if not p.pierce:
                     return False
+        cx, cy = math.floor(p.pos.x), math.floor(p.pos.y)
+        if p.remaining <= 0 or sim.map.grid.cell(cx, cy) is Cell.WALL:
+            return False  # out of range, hit a wall or left the map (void does not stop it)
     return True
 
 

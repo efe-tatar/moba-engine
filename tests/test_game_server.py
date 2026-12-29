@@ -149,7 +149,7 @@ def test_snapshot_has_health_resources_and_own_abilities(server: GameServer) -> 
     (snap,) = snapshots_for(server, ALICE)
     (unit,) = snap.units
     data = server.data
-    assert data.hero_ids[unit.hero - 1] == "yusuf"
+    assert data.unit_kinds[unit.kind - 1] == "yusuf"
     assert (unit.health, unit.max_health) == (600, 600)
     assert [data.resource_ids[r.resource] for r in unit.resources] == ["mana"]
     abilities = [data.ability_ids[a.ability] for a in snap.me.abilities]
