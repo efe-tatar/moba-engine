@@ -7,7 +7,7 @@ import sys
 def test_server_does_not_import_rendering_libraries() -> None:
     code = (
         "import sys, moba_server.main, moba_shared.constants;"
-        "bad = {'glfw', 'moderngl', 'glm'} & set(sys.modules);"
+        "bad = {'glfw', 'moderngl', 'glm', 'pyglm', 'tkinter'} & set(sys.modules);"
         "sys.exit(f'server imported {bad}' if bad else 0)"
     )
     result = subprocess.run(

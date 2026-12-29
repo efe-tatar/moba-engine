@@ -146,7 +146,8 @@ The **server is its own program**. On LAN, one friend runs it next to their own 
 ## 9. Client controls
 
 - **Right-click to move**, **QWER-position keys** for the 4 ability slots.
-- **Free camera** (edge scrolling and/or keys). **Y-position key** toggles locking the camera on your hero.
+- **Free camera**: edge scrolling, arrow keys, mouse-wheel zoom. The **Y-position key** toggles locking the camera on your hero, and **holding Space** centres it.
+- **Holding right-click** keeps updating the move target.
 - **Keys are bound by physical position (scancode), not by character.** The key in the Q position works the same on AZERTY, QWERTY and any other layout.
 - The HUD shows the **label for the player's layout** (`glfw.get_key_name`), for example "A Z E R" on a French keyboard.
 - Key bindings can be changed in a settings file.

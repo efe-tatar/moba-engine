@@ -18,7 +18,7 @@ Requires [uv](https://docs.astral.sh/uv/).
 ```sh
 uv sync                 # install everything
 uv run moba-server      # start a server
-uv run moba-client      # start a client
+uv run moba-client --name Efe             # 3D client
 uv run moba-debug-client --name Efe      # 2D debug client (right-click: move, S: stop)
 uv run moba-debug-client --host 192.168.1.20   # join a server on another machine
 
@@ -27,3 +27,18 @@ uv run ruff check .     # lint
 uv run ruff format .    # format
 uv run pyright          # type check (strict)
 ```
+
+## 3D client controls
+
+Keys are bound by **position**, so they work the same on any layout. The labels below
+are for QWERTY; on AZERTY, Q is A, W is Z and Y stays Y.
+
+| Input | Action |
+|---|---|
+| Right-click (hold to keep steering) | Move |
+| S | Stop |
+| Y | Lock / unlock the camera on your hero |
+| Space (hold) | Centre the camera on your hero |
+| Arrow keys, or mouse at a screen edge | Move the camera |
+| Mouse wheel | Zoom |
+| Esc | Quit |

@@ -1,0 +1,44 @@
+"""Key bindings by physical key position.
+
+GLFW key codes name the key at that position on a US keyboard, whatever the layout:
+KEY_Q is "A" on AZERTY. So bindings follow positions, and the labels shown to the
+player come from their layout (`key_label`).
+"""
+
+from enum import Enum, auto
+
+import glfw
+
+
+class Action(Enum):
+    ABILITY_1 = auto()
+    ABILITY_2 = auto()
+    ABILITY_3 = auto()
+    ABILITY_4 = auto()
+    STOP = auto()
+    CAMERA_LOCK = auto()
+    CAMERA_CENTER = auto()
+    """Hold to keep the camera on your hero."""
+    QUIT = auto()
+
+
+DEFAULT_BINDINGS: dict[Action, int] = {
+    Action.ABILITY_1: glfw.KEY_Q,
+    Action.ABILITY_2: glfw.KEY_W,
+    Action.ABILITY_3: glfw.KEY_E,
+    Action.ABILITY_4: glfw.KEY_R,
+    Action.STOP: glfw.KEY_S,
+    Action.CAMERA_LOCK: glfw.KEY_Y,
+    Action.CAMERA_CENTER: glfw.KEY_SPACE,
+    Action.QUIT: glfw.KEY_ESCAPE,
+}
+
+_SPECIAL_NAMES = {glfw.KEY_SPACE: "Space", glfw.KEY_ESCAPE: "Esc"}
+
+
+def key_label(key: int) -> str:
+    """What this physical key is labelled on the user's keyboard layout."""
+    if key in _SPECIAL_NAMES:
+        return _SPECIAL_NAMES[key]
+    name = glfw.get_key_name(key, 0)
+    return name.upper() if name else "?"

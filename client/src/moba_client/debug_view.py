@@ -1,21 +1,19 @@
 """2D top-down debug client: `uv run moba-debug-client`.
 
-A throwaway tool to test networking before the 3D client exists.
-Right-click to move, S to stop. Uses tkinter (part of Python).
+A tool to test the server without the 3D client. Right-click to move, S to stop.
+Uses tkinter (part of Python).
 """
 
 import argparse
-import contextlib
-import socket
 import time
 import tkinter as tk
 from pathlib import Path
 
-from moba_client.session import ClientSession, SessionState
+from moba_client.connection import Connection
 from moba_shared.constants import DEFAULT_PORT
 from moba_shared.geometry import Vec2
 from moba_shared.grid import Cell
-from moba_shared.map_data import MapData, MapError, load_map, map_file
+from moba_shared.map_data import MapData
 from moba_shared.protocol import MoveOrder, StopOrder
 
 CELL_PX = 32
@@ -25,16 +23,11 @@ TEAM_COLORS = ("#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4", "#42d4f4",
 
 
 class DebugClient:
-    def __init__(self, root: tk.Tk, server: tuple[str, int], name: str, data_dir: Path) -> None:
+    def __init__(self, root: tk.Tk, conn: Connection) -> None:
         self.root = root
-        self.data_dir = data_dir
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.connect(server)
-        self.sock.setblocking(False)
-        self.session = ClientSession(name, time.monotonic())
-        self.map: MapData | None = None
+        self.conn = conn
+        self.drawn_map: MapData | None = None
         self.click: Vec2 | None = None
-        self.error: str | None = None
         self._last_frame = time.monotonic()
 
         self.canvas = tk.Canvas(root, width=640, height=400, bg="#000", highlightthickness=0)
@@ -42,50 +35,24 @@ class DebugClient:
         self.status = tk.Label(root, anchor="w", font=("Consolas", 10))
         self.status.pack(fill="x")
         self.canvas.bind("<Button-3>", self._on_right_click)
-        root.bind("<KeyPress-s>", lambda _: self.session.order(StopOrder()))
+        root.bind("<KeyPress-s>", lambda _: conn.order(StopOrder()))
         root.protocol("WM_DELETE_WINDOW", self._quit)
-        root.title(f"MOBA debug client - {name} -> {server[0]}:{server[1]}")
+        host, port = conn.server
+        root.title(f"MOBA debug client - {conn.session.name} -> {host}:{port}")
 
     def frame(self) -> None:
         now = time.monotonic()
         dt, self._last_frame = now - self._last_frame, now
-        self._network(now)
-        if self.session.accept and self.map is None and self.error is None:
-            self._load_map()
-        self.session.snapshots.advance(dt)
+        self.conn.update(now)
+        if self.conn.map is not None and self.drawn_map is None:
+            self._draw_map(self.conn.map)
+        self.conn.session.snapshots.advance(dt)
         self._draw()
         self.root.after(FRAME_MS, self.frame)
 
-    def _network(self, now: float) -> None:
-        while True:
-            try:
-                data = self.sock.recv(2048)
-            except BlockingIOError:
-                break
-            except ConnectionResetError:
-                continue  # Windows: server port not open (yet); connect retries cover it
-            self.session.receive(data, now)
-        for packet in self.session.outgoing(now):
-            self._send(packet)
-
-    def _send(self, packet: bytes) -> None:
-        # Lost packets are expected with UDP; the session resends what matters.
-        with contextlib.suppress(OSError):
-            self.sock.send(packet)
-
-    def _load_map(self) -> None:
-        assert self.session.accept is not None
-        accept = self.session.accept
-        try:
-            self.map = load_map(map_file(self.data_dir, accept.map_id))
-        except (MapError, OSError) as e:
-            self.error = f"cannot load map {accept.map_id!r}: {e}"
-            return
-        if self.map.content_hash != accept.map_hash:
-            self.error = f"your copy of map {accept.map_id!r} differs from the server's"
-            self.map = None
-            return
-        grid = self.map.grid
+    def _draw_map(self, map_data: MapData) -> None:
+        self.drawn_map = map_data
+        grid = map_data.grid
         self.canvas.config(width=grid.width * CELL_PX, height=grid.height * CELL_PX)
         for y in range(grid.height):
             for x in range(grid.width):
@@ -102,11 +69,10 @@ class DebugClient:
             self.canvas.create_line(cx - 5, cy - 5, cx + 5, cy + 5, fill="#fff", tags="dynamic")
             self.canvas.create_line(cx - 5, cy + 5, cx + 5, cy - 5, fill="#fff", tags="dynamic")
 
-        my_unit = self.session.accept.unit_id if self.session.accept else None
-        for u in self.session.snapshots.units():
+        for u in self.conn.session.snapshots.units():
             x, y, r = u.pos.x * CELL_PX, u.pos.y * CELL_PX, 0.4 * CELL_PX
             color = TEAM_COLORS[u.team % len(TEAM_COLORS)]
-            width = 3 if u.id == my_unit else 1
+            width = 3 if u.id == self.conn.my_unit_id else 1
             self.canvas.create_oval(
                 x - r, y - r, x + r, y + r, fill=color, outline="#fff", width=width, tags="dynamic"
             )
@@ -114,32 +80,17 @@ class DebugClient:
             self.canvas.create_line(
                 x, y, tip.x * CELL_PX, tip.y * CELL_PX, fill="#fff", width=2, tags="dynamic"
             )
-        self.status.config(text=self._status_text())
-
-    def _status_text(self) -> str:
-        if self.error:
-            return f"ERROR: {self.error}"
-        match self.session.state:
-            case SessionState.CONNECTING:
-                return "Connecting..."
-            case SessionState.CLOSED:
-                return f"Closed: {self.session.close_reason}"
-            case SessionState.CONNECTED:
-                latest = self.session.snapshots.latest
-                tick = latest.tick if latest else "-"
-                units = len(latest.units) if latest else 0
-                return f"Connected | tick {tick} | {units} units | right-click: move, S: stop"
+        hint = " | right-click: move, S: stop" if self.conn.map else ""
+        self.status.config(text=self.conn.status_text() + hint)
 
     def _on_right_click(self, event: "tk.Event[tk.Canvas]") -> None:
-        if self.map is None:
+        if self.drawn_map is None:
             return
         self.click = Vec2(event.x / CELL_PX, event.y / CELL_PX)
-        self.session.order(MoveOrder(self.click))
+        self.conn.order(MoveOrder(self.click))
 
     def _quit(self) -> None:
-        for packet in self.session.disconnect():
-            self._send(packet)
-        self.sock.close()
+        self.conn.close()
         self.root.destroy()
 
 
@@ -152,7 +103,7 @@ def main() -> None:
     args = parser.parse_args()
 
     root = tk.Tk()
-    client = DebugClient(root, (args.host, args.port), args.name, args.data_dir)
+    client = DebugClient(root, Connection(args.host, args.port, args.name, args.data_dir))
     client.frame()
     root.mainloop()
 
