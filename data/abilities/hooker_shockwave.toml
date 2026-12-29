@@ -1,5 +1,6 @@
 # R: slams the ground: damages and slows everyone around.
 name = "Shockwave"
+description = "Slams the ground: damages and slows every enemy around Hooker."
 cooldown = 50
 cost = { mana = 100 }
 targeting = "self"

@@ -1,5 +1,6 @@
 # W: a big speed boost... then the engine overheats and Hooker slows down.
 name = "Overdrive"
+description = "Hooker speeds up a lot for 4 seconds, then the engine overheats and he slows down."
 cooldown = 15
 cost = { mana = 60 }
 targeting = "self"

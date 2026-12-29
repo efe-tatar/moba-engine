@@ -14,6 +14,7 @@ from moba_client.render.camera import Camera
 from moba_client.render.hero_model import (
     MAX_PARTS,
     WRECKS,
+    Part,
     WalkAnimator,
     model_for,
     part_color,
@@ -24,6 +25,7 @@ from moba_client.render.postfx import PostFX
 from moba_client.render.props import Light, Props, build_props
 from moba_client.render.shadows import ShadowMap
 from moba_client.render.textures import build_atlas
+from moba_client.render.ui_atlas import UV, UiAtlas
 from moba_client.render.voxels import FACES, BlockWorld, build_terrain
 from moba_shared.effects import Visual
 from moba_shared.geometry import Vec2
@@ -46,7 +48,11 @@ TEAM_COLORS = (
 )  # fmt: skip
 MAX_INSTANCES = 64 * MAX_PARTS + 256
 INSTANCE_FLOATS = 20  # mat4 + rgba (a = emissive)
-MAX_RECTS = 512
+MAX_RECTS = 2048
+RECT_FLOATS = 13  # rect, uv, rgba, sweep
+PORTRAIT_SIZE = 128
+PORTRAIT_SPOT = glm.vec3(-500.0, 0.0, -500.0)
+"""Portraits are posed far from the map: outside the shadow map, away from lamps."""
 MAX_LIGHTS = 32
 """Must match lighting.glsl."""
 PROJECTILE_HEIGHT = 0.6
@@ -87,11 +93,19 @@ class Decal:
 
 @dataclass(frozen=True, slots=True)
 class Rect:
+    """A screen quad: plain colour, or a piece of the UI atlas, or a portrait, tinted."""
+
     x: float
     y: float
     w: float
     h: float
     color: RGBA
+    uv: UV | None = None
+    """None: a plain rectangle."""
+    texture: int = 0
+    """0 = the UI atlas; other values are portrait handles from Renderer.portrait()."""
+    sweep: float = 0.0
+    """Above 0: only this last fraction of a clockwise turn from the top is drawn."""
 
 
 def _linear(c: tuple[float, float, float]) -> tuple[float, float, float]:
@@ -158,12 +172,19 @@ class Renderer:
         quad = ctx.buffer(np.array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1], "f4").tobytes())
         self._decal_vao = _vertex_array(ctx, self._decal_prog, [(quad, "2f", "in_quad")])
         corners = ctx.buffer(np.array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], "f4").tobytes())
-        self._rects = ctx.buffer(reserve=MAX_RECTS * 8 * 4, dynamic=True)
+        self._rects = ctx.buffer(reserve=MAX_RECTS * RECT_FLOATS * 4, dynamic=True)
         self._ui_vao = _vertex_array(
             ctx,
             self._ui_prog,
-            [(corners, "2f", "in_corner"), (self._rects, "4f 4f/i", "i_rect", "i_color")],
+            [
+                (corners, "2f", "in_corner"),
+                (self._rects, "4f 4f 4f 1f/i", "i_rect", "i_uv", "i_color", "i_sweep"),
+            ],
         )
+        self._ui_atlas: moderngl.Texture | None = None
+        self._white: UV = (0.0, 0.0, 0.0, 0.0)
+        self._portraits: dict[int, tuple[moderngl.Texture, moderngl.Framebuffer]] = {}
+        self._portrait_keys: dict[tuple[str | None, int, bool], int] = {}
 
     def _box_vaos(
         self, instances: moderngl.Buffer
@@ -338,23 +359,103 @@ class Renderer:
         scene.depth_mask = True
         ctx.disable(moderngl.BLEND)
 
+    def set_ui_atlas(self, atlas: UiAtlas) -> None:
+        image = atlas.image
+        self._ui_atlas = self.ctx.texture((image.shape[1], image.shape[0]), 4, image.tobytes())
+        self._ui_atlas.filter = (moderngl.NEAREST, moderngl.NEAREST)  # crisp pixel font
+        self._white = atlas.white
+
     def draw_ui(
         self, rects: list[Rect], width: int, height: int, target: moderngl.Framebuffer | None = None
     ) -> None:
-        """Flat rectangles over everything, in window pixels."""
-        if not rects:
+        """Quads over everything, in window pixels, drawn in list order."""
+        rects = rects[:MAX_RECTS]
+        if not rects or self._ui_atlas is None:
             return
         ctx = self.ctx
         (target or ctx.screen).use()
         ctx.disable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
         ctx.enable(moderngl.BLEND)
-        data = bytearray()
-        for r in rects[:MAX_RECTS]:
-            data += struct.pack("8f", r.x, r.y, r.w, r.h, *r.color)
-        self._rects.write(bytes(data))
+        ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
         _write(self._ui_prog, "u_screen", struct.pack("2f", width, height))
-        self._ui_vao.render(instances=min(len(rects), MAX_RECTS))
+        _write(self._ui_prog, "u_texture", struct.pack("i", 0))
+        start = 0
+        for i in range(1, len(rects) + 1):  # one draw call per run of quads on one texture
+            if i < len(rects) and rects[i].texture == rects[start].texture:
+                continue
+            data = bytearray()
+            for r in rects[start:i]:
+                uv = r.uv or self._white
+                data += struct.pack("13f", r.x, r.y, r.w, r.h, *uv, *r.color, r.sweep)
+            self._rects.write(bytes(data))  # GL 3.3 has no base instance: upload each run
+            portrait = self._portraits.get(rects[start].texture)
+            (portrait[0] if portrait else self._ui_atlas).use(0)
+            _write(self._ui_prog, "u_hdr", struct.pack("i", 1 if portrait else 0))
+            self._ui_vao.render(instances=i - start)
+            start = i
         ctx.disable(moderngl.BLEND)
+
+    def portrait(self, kind: str | None, team: int, live: bool = False) -> int:
+        """Handle of a texture showing this hero's model (for Rect.texture).
+
+        Still portraits are drawn once and kept; a live one is redrawn on every call
+        (it breathes and looks around a little).
+        """
+        key = (kind, team, live)
+        handle = self._portrait_keys.get(key)
+        if handle is None:
+            handle = len(self._portraits) + 1
+            texture = self.ctx.texture((PORTRAIT_SIZE, PORTRAIT_SIZE), 4, dtype="f2")
+            texture.filter = (moderngl.LINEAR, moderngl.LINEAR)
+            depth = self.ctx.depth_renderbuffer((PORTRAIT_SIZE, PORTRAIT_SIZE))
+            fbo = self.ctx.framebuffer([texture], depth)
+            self._portraits[handle] = (texture, fbo)
+            self._portrait_keys[key] = handle
+            self._draw_portrait(handle, kind, team)
+        elif live:
+            self._draw_portrait(handle, kind, team)
+        return handle
+
+    def _draw_portrait(self, handle: int, kind: str | None, team: int) -> None:
+        _, fbo = self._portraits[handle]
+        parts = model_for(kind)
+        top = max(p.center[1] + p.size[1] / 2 for p in parts)
+        front = max(p.center[0] + p.size[0] / 2 for p in parts)
+        turn = 0.55 + 0.12 * math.sin(self._time * 0.7)
+        breathe = 0.015 * math.sin(self._time * 2.1)
+        look_at = PORTRAIT_SPOT + glm.vec3(front * 0.35, top * 0.62, 0.0)
+        distance = top * 2.1 + front * 0.6
+        eye = look_at + glm.vec3(math.cos(turn), 0.32, math.sin(turn)) * distance
+        view_proj = glm.perspective(math.radians(30), 1.0, 0.05, 50.0) * glm.lookAt(
+            eye, look_at, glm.vec3(0.0, 1.0, 0.0)
+        )
+        data = self._model_instances(parts, team, breathe)
+        self._instances.write(data)
+        ctx = self.ctx
+        fbo.use()
+        fbo.clear(0.0, 0.0, 0.0, 0.0, depth=1.0)
+        ctx.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
+        ctx.disable(moderngl.BLEND)
+        prog = self._unit_prog
+        self.shadows.texture.use(1)
+        _write(prog, "u_view_proj", view_proj.to_bytes())
+        _write(prog, "u_eye", eye.to_bytes())
+        _write(prog, "u_sun_dir", glm.normalize(glm.vec3(0.6, 0.9, 0.7)).to_bytes())
+        _write(prog, "u_sun_color", struct.pack("3f", *SUN_COLOR))
+        _write(prog, "u_ambient", struct.pack("3f", *AMBIENT))
+        _write(prog, "u_light_count", struct.pack("i", 0))
+        _write(prog, "u_emissive_boost", struct.pack("f", EMISSIVE_BOOST * 0.5))
+        self._unit_vao.render(instances=len(parts))
+        self._instance_count = 0  # the world's instances were overwritten
+
+    def _model_instances(self, parts: tuple[Part, ...], team: int, lift: float) -> bytes:
+        data = bytearray()
+        base = PORTRAIT_SPOT + glm.vec3(0.0, lift, 0.0)
+        color = team_color(team)
+        for part, matrix in zip(parts, pose(parts, base.x, base.z, 0.0, 0.0, base.y), strict=True):
+            data += matrix.to_bytes()
+            data += struct.pack("4f", *part_color(part, color), part_emissive(part))
+        return bytes(data)
 
     def _kind(self, u: UnitView) -> str | None:
         return self.unit_kinds[u.kind - 1] if 0 < u.kind <= len(self.unit_kinds) else None

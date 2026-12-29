@@ -1,5 +1,6 @@
 # E: a quick hop towards the cursor. Walls stop it.
 name = "Hop"
+description = "A quick hop towards the cursor. Walls stop it."
 cooldown = 10
 cost = { mana = 50 }
 targeting = "point"

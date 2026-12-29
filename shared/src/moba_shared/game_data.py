@@ -59,6 +59,8 @@ class AttackDef:
 class AbilityDef:
     id: str
     name: str
+    description: str
+    """Shown in the ability's tooltip."""
     cooldown: float
     cost: dict[str, float]
     targeting: Literal["direction", "point", "self"]
@@ -173,6 +175,7 @@ def _ability(aid: str, t: Table) -> AbilityDef:
     a = AbilityDef(
         id=aid,
         name=t.string("name"),
+        description=t.string("description", ""),
         cooldown=t.number("cooldown", minimum=0),
         cost=t.numbers_table("cost"),
         targeting=_targeting(targeting),

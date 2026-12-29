@@ -1,5 +1,6 @@
 # W: a short cone of fire breath in front of Yusuf.
 name = "Scorch"
+description = "Breathes a short cone of fire in front of Yusuf."
 cooldown = 8
 cost = { mana = 60 }
 targeting = "direction"

@@ -28,11 +28,14 @@ from moba_shared.protocol import (
     ConnectRequest,
     Disconnect,
     EventState,
+    KillInfo,
     Message,
     MoveOrder,
+    PlayerInfo,
     ProjectileState,
     ProtocolError,
     ResourceState,
+    Scoreboard,
     SelfState,
     Snapshot,
     StopOrder,
@@ -56,6 +59,12 @@ RESPAWN_TIME = 5.0
 """Seconds; will come from the game mode later."""
 EVENT_RESEND_TICKS = 10
 """Visual events are repeated in this many snapshots, in case some get lost."""
+SCOREBOARD_INTERVAL = 10
+"""Ticks between scoreboard messages."""
+ASSIST_WINDOW = 10.0
+"""Damaging a hero this many seconds before it dies counts as an assist."""
+KILL_FEED_TIME = 12.0
+"""Seconds a kill stays in the scoreboard messages (for the kill feed)."""
 
 
 @dataclass(slots=True)
@@ -67,6 +76,9 @@ class Client:
     last_heard: float
     last_order_seq: int = 0
     team: int = 0
+    kills: int = 0
+    deaths: int = 0
+    assists: int = 0
     respawn_at: float | None = None
     """Simulation time of the hero's respawn, while it is dead."""
 
@@ -97,6 +109,7 @@ class GameServer:
         self.timeout = timeout
         self._next_player_id = 1
         self._next_spawn = 0
+        self._kills: list[KillInfo] = []
 
     def receive(self, data: bytes, addr: Address, now: float) -> list[Outgoing]:
         """Handle one incoming packet; returns immediate replies."""
@@ -136,6 +149,9 @@ class GameServer:
                 self.sim.tick, client.last_order_seq, units, projectiles, events, self._me(client)
             )  # every unit for now; filtered by fog of war later
             out.append((_encode_snapshot(snapshot), client.addr))
+        if self.sim.tick % SCOREBOARD_INTERVAL == 1 and self.clients:
+            board = encode(self._scoreboard())
+            out += [(board, c.addr) for c in self.clients.values()]
         return out
 
     # --- messages -------------------------------------------------------------------------
@@ -231,11 +247,45 @@ class GameServer:
             client = by_unit.get(unit_id)
             if client is not None:
                 client.respawn_at = self.sim.time + RESPAWN_TIME
+                self._score_kill(client, killer_id, by_unit)
                 log.info("%s was killed by %s", client.name, self._name_of(killer_id, by_unit))
         for client in self.clients.values():
             if client.respawn_at is not None and self.sim.time >= client.respawn_at:
                 client.respawn_at = None
                 self.sim.respawn(client.unit_id, self._spawn_point(client.team))
+
+    def _score_kill(self, victim: Client, killer_id: int, by_unit: dict[int, Client]) -> None:
+        victim.deaths += 1
+        killer = by_unit.get(killer_id)
+        if killer is not None and killer is not victim:
+            killer.kills += 1
+        unit = self.sim.units.get(victim.unit_id)
+        if unit is not None:
+            for helper_id, at in unit.damaged_by.items():
+                helper = by_unit.get(helper_id)
+                recent = self.sim.time - at <= ASSIST_WINDOW
+                if helper is not None and helper not in (killer, victim) and recent:
+                    helper.assists += 1
+            unit.damaged_by.clear()
+        self._kills.append(KillInfo(self.sim.tick, killer_id, victim.unit_id))
+
+    def _scoreboard(self) -> Scoreboard:
+        horizon = self.sim.tick - KILL_FEED_TIME * TICK_RATE
+        self._kills = [k for k in self._kills if k.tick > horizon]
+        players = tuple(self._player_info(c) for c in self.clients.values())
+        return Scoreboard(self.sim.tick, players, tuple(self._kills[-8:]))
+
+    def _player_info(self, c: Client) -> PlayerInfo:
+        respawn_in = max(0.0, c.respawn_at - self.sim.time) if c.respawn_at else 0.0
+        kind = self._kind_index(self.sim.units.get(c.unit_id))
+        return PlayerInfo(
+            c.player_id, c.unit_id, c.team, kind, c.kills, c.deaths, c.assists, respawn_in, c.name
+        )
+
+    def _kind_index(self, u: Unit | None) -> int:
+        kind_id = (u.hero or u.structure) if u else None
+        kinds = self.data.unit_kinds
+        return kinds.index(kind_id) + 1 if kind_id in kinds else 0
 
     def _name_of(self, unit_id: int, by_unit: dict[int, Client]) -> str:
         client = by_unit.get(unit_id)
@@ -248,9 +298,7 @@ class GameServer:
     # --- snapshots ------------------------------------------------------------------------
 
     def _unit_state(self, u: Unit) -> UnitState:
-        kind_id = u.hero or u.structure
-        kinds = self.data.unit_kinds
-        kind = kinds.index(kind_id) + 1 if kind_id in kinds else 0
+        kind = self._kind_index(u)
         resources = tuple(
             ResourceState(self.data.resource_ids.index(p.resource), int(p.value), int(p.max))
             for p in u.pools

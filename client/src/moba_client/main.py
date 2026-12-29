@@ -2,12 +2,16 @@
 
 import argparse
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import glfw
 
 from moba_client.connection import Connection
-from moba_client.game import GameClient
+from moba_client.game import WINDOW_SIZE, GameClient
 from moba_shared.constants import DEFAULT_PORT
+
+if TYPE_CHECKING:  # this name only exists in glfw's type stubs
+    from glfw import _GLFWwindowPointerT as Window  # pyright: ignore[reportPrivateUsage]
 
 
 def main() -> None:
@@ -17,6 +21,7 @@ def main() -> None:
     parser.add_argument("--name", default="")
     parser.add_argument("--hero", default="yusuf", help="hero id (file name in data/heroes)")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
+    parser.add_argument("--windowed", action="store_true", help="start in a window (F11 toggles)")
     args = parser.parse_args()
 
     if not glfw.init():
@@ -27,7 +32,7 @@ def main() -> None:
         glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
         glfw.window_hint(glfw.OPENGL_FORWARD_COMPAT, True)
         glfw.window_hint(glfw.SAMPLES, 4)
-        window = glfw.create_window(1280, 720, "MOBA", None, None)
+        window = create_window(fullscreen=not args.windowed)
         if not window:
             raise SystemExit("Could not create a window (OpenGL 3.3 required)")
         glfw.make_context_current(window)
@@ -36,6 +41,17 @@ def main() -> None:
         GameClient(window, conn).run()
     finally:
         glfw.terminate()
+
+
+def create_window(fullscreen: bool) -> "Window | None":
+    """Full screen at the monitor's own resolution and refresh rate, or a 1280x720 window."""
+    monitor = glfw.get_primary_monitor() if fullscreen else None
+    if monitor is None:
+        return glfw.create_window(WINDOW_SIZE[0], WINDOW_SIZE[1], "MOBA", None, None)
+    mode = glfw.get_video_mode(monitor)
+    glfw.window_hint(glfw.REFRESH_RATE, mode.refresh_rate)  # same mode as the desktop:
+    glfw.window_hint(glfw.AUTO_ICONIFY, False)  # no flicker, and alt-tab stays smooth
+    return glfw.create_window(mode.size.width, mode.size.height, "MOBA", monitor, None)
 
 
 if __name__ == "__main__":

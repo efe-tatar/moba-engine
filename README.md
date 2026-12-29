@@ -40,7 +40,10 @@ are for QWERTY; on AZERTY, Q is A, W is Z and Y stays Y.
 | Q W E R | Cast abilities towards the cursor (A Z E R on AZERTY) |
 | S | Stop |
 | Y | Lock / unlock the camera on your hero |
+| Tab (hold) | Scoreboard |
+| Mouse over an ability | Its tooltip |
 | Space (hold) | Centre the camera on your hero |
 | Arrow keys, or mouse at a screen edge | Move the camera |
 | Mouse wheel | Zoom |
+| F11 | Full screen / window (the client starts full screen; `--windowed` to start in a window) |
 | Esc | Quit |

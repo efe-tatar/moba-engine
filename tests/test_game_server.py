@@ -17,6 +17,7 @@ from moba_shared.protocol import (
     Message,
     MoveOrder,
     ProjectileState,
+    Scoreboard,
     Snapshot,
     UnitState,
     decode,
@@ -195,3 +196,36 @@ def test_huge_snapshots_drop_effects_instead_of_failing() -> None:
     assert isinstance(decoded, Snapshot)
     assert len(decoded.units) == 30
     assert decoded.projectiles == ()
+
+
+def test_kills_deaths_and_assists_are_counted() -> None:
+    from moba_server.game_server import ASSIST_WINDOW  # noqa: PLC0415
+
+    server = GameServer(
+        "test_arena", load_map(map_file(DATA, "test_arena")), load_game_data(DATA), max_players=3
+    )
+    carol: Address = ("10.0.0.3", 5000)
+    a, b, c = (connect(server, addr).unit_id for addr in (ALICE, BOB, carol))
+    sim = server.sim
+    victim = sim.units[c]
+    victim.damaged_by[b] = sim.time  # Bob helped...
+    victim.damaged_by[a] = sim.time - ASSIST_WINDOW - 1  # ...Alice too, but too long ago
+    victim.dots.append(DamageOverTimeStatus(1e9, sim.time + 1, a))  # dies during the step
+    server.step(0.0)
+    board = server._scoreboard()  # pyright: ignore[reportPrivateUsage]
+    scores = {p.unit_id: (p.kills, p.deaths, p.assists) for p in board.players}
+    assert scores == {a: (1, 0, 0), b: (0, 0, 1), c: (0, 1, 0)}
+    assert [(k.killer, k.victim) for k in board.kills] == [(a, c)]
+    assert decode(encode(board)) == board
+
+
+def test_scoreboards_are_sent_a_few_times_per_second(server: GameServer) -> None:
+    connect(server, ALICE, "Alice")
+    boards = [
+        m
+        for t in range(30)
+        for data, _ in server.step(t / 30)
+        if isinstance(m := decode(data), Scoreboard)
+    ]
+    assert 2 <= len(boards) <= 4
+    assert boards[-1].players[0].name == "Alice"

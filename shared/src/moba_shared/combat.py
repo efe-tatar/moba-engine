@@ -229,6 +229,8 @@ def _in_area(area: Area, center: Vec2, direction: float, unit: Unit) -> bool:
 def damage(sim: "Simulation", target: Unit, amount: float, source: int) -> None:
     if target.dead or amount <= 0:
         return
+    if source != target.id:
+        target.damaged_by[source] = sim.time
     target.health -= amount
     if target.health <= 0:
         kill(sim, target, source)

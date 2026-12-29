@@ -19,6 +19,9 @@ class Action(Enum):
     CAMERA_LOCK = auto()
     CAMERA_CENTER = auto()
     """Hold to keep the camera on your hero."""
+    SCOREBOARD = auto()
+    """Hold to show the scoreboard."""
+    FULLSCREEN = auto()
     QUIT = auto()
 
 
@@ -33,10 +36,17 @@ DEFAULT_BINDINGS: dict[Action, int] = {
     Action.STOP: glfw.KEY_S,
     Action.CAMERA_LOCK: glfw.KEY_Y,
     Action.CAMERA_CENTER: glfw.KEY_SPACE,
+    Action.SCOREBOARD: glfw.KEY_TAB,
+    Action.FULLSCREEN: glfw.KEY_F11,
     Action.QUIT: glfw.KEY_ESCAPE,
 }
 
-_SPECIAL_NAMES = {glfw.KEY_SPACE: "Space", glfw.KEY_ESCAPE: "Esc"}
+_SPECIAL_NAMES = {
+    glfw.KEY_SPACE: "Space",
+    glfw.KEY_ESCAPE: "Esc",
+    glfw.KEY_TAB: "Tab",
+    glfw.KEY_F11: "F11",
+}
 
 
 def key_label(key: int) -> str:

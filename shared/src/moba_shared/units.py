@@ -86,6 +86,8 @@ class Unit:
     speed_changes: list[SpeedStatus] = field(default_factory=list[SpeedStatus])
     stunned_until: float = 0.0
     empowered: AttackModifier | None = None
+    damaged_by: dict[int, float] = field(default_factory=dict[int, float])
+    """Unit id -> last time it hurt this unit (for assists)."""
 
     def pool(self, resource: str) -> Pool | None:
         return next((p for p in self.pools if p.resource == resource), None)

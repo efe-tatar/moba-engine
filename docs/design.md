@@ -196,6 +196,18 @@ The **server is its own program**. On LAN, one friend runs it next to their own 
 
 ---
 
+## 9b. HUD
+
+- Everything is drawn from one UI texture: a hand-drawn pixel font (ASCII and Turkish letters), ability icons and a white pixel for plain shapes.
+- **Ability icons** are 16x16 pixel art in `data/icons/<ability id>.toml` (a palette and one character per pixel). Ability files have a `description` for the tooltip.
+- **Bottom panel:** a live 3D portrait of your hero, the four abilities with the key label for your keyboard layout, a clockwise cooldown sweep with the seconds left, the cost under each slot (dimmed when you cannot pay it), and health and resource bars with numbers. Hovering an ability shows its name, cost, cooldown and description.
+- **Top:** team kills either side of the game clock (or just the clock in free-for-all), your K/D/A, and a kill feed that fades after a few seconds.
+- **Over units:** player names above health bars (green you, blue allies, red enemies).
+- **Tab (hold):** the scoreboard, by team, with each player's portrait, hero, K/D/A and respawn timer.
+- The server sends a `Scoreboard` message three times per second: every player (name, team, hero, kills, deaths, assists, respawn time) and the kills of the last few seconds. Damaging a hero up to 10 seconds before it dies counts as an assist.
+
+---
+
 ## 10. Open questions
 
 - Win conditions for each game type (destroy the core? kill limit? time limit?).

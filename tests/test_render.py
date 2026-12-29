@@ -12,6 +12,7 @@ from moba_client.render.hero_model import DRAKE, HUMANOID, WalkAnimator, model_f
 from moba_client.render.props import build_props
 from moba_client.render.renderer import Decal, Rect, Renderer
 from moba_client.render.textures import ATLAS_TILES, TILE, build_atlas
+from moba_client.render.ui_atlas import UiAtlas
 from moba_client.render.voxels import (
     AO_LEVELS,
     DEEP,
@@ -209,7 +210,15 @@ def test_renderer_draws_a_frame() -> None:
             Decal(1.5, 1.5, 2.0, (1, 0.5, 0), 0.6, 0.1, 0.6, 0.3, 0.6),
         ]
         renderer.draw(camera, units, projectiles, decals, 1 / 60)
-        renderer.draw_ui([Rect(10, 10, 50, 8, (1, 0, 0, 1))], 64, 64)
+        renderer.set_ui_atlas(UiAtlas({}))
+        portrait = renderer.portrait("hooker", 1, live=True)
+        assert renderer.portrait("hooker", 1, live=True) == portrait  # kept, redrawn
+        rects = [
+            Rect(10, 10, 50, 8, (1, 0, 0, 1)),
+            Rect(0, 0, 32, 32, (1, 1, 1, 1), (0, 1, 1, 0), portrait),
+            Rect(20, 20, 9, 9, (1, 1, 1, 1), sweep=0.4),
+        ]
+        renderer.draw_ui(rects, 64, 64)
         assert renderer.ctx.error == "GL_NO_ERROR"
     finally:
         glfw.terminate()

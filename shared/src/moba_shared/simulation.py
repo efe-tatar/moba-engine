@@ -77,6 +77,7 @@ class Simulation:
         unit.dead = False
         unit.pos = pos
         unit.health = unit.max_health
+        unit.damaged_by.clear()
         unit.path.clear()
         for pool in unit.pools:
             pool.value = pool.start

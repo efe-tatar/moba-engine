@@ -1,5 +1,6 @@
 # R: marks an area; a second later, burning embers rain down on it.
 name = "Ember Rain"
+description = "Marks an area. A second later, burning embers rain down on it."
 cooldown = 40
 cost = { mana = 100 }
 targeting = "point"

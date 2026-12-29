@@ -1,5 +1,6 @@
 # Q: a fast gob of fire that hits the first enemy and leaves it burning.
 name = "Fire Spit"
+description = "A fast gob of fire. The first enemy hit takes damage and keeps burning."
 cooldown = 5
 cost = { mana = 40 }
 targeting = "direction"

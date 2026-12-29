@@ -1,5 +1,6 @@
 # Q: throws a hook that drags the first enemy hit to Hooker.
 name = "Hook"
+description = "Throws a hook. The first enemy hit takes damage and is dragged next to Hooker."
 cooldown = 14
 cost = { mana = 80 }
 targeting = "direction"

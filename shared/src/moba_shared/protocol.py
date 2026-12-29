@@ -21,6 +21,8 @@ _RESOURCE_STATE = struct.Struct("<BHH")
 _PROJECTILE_STATE = struct.Struct("<IIBff")
 _EVENT_STATE = struct.Struct("<IIBBffffff")
 _ABILITY_STATE = struct.Struct("<Hff")
+_PLAYER_INFO = struct.Struct("<IIHBHHHf")
+_KILL_INFO = struct.Struct("<III")
 
 
 class ProtocolError(ValueError):
@@ -34,6 +36,7 @@ class MsgType(IntEnum):
     CLIENT_INPUT = 4
     SNAPSHOT = 5
     DISCONNECT = 6
+    SCOREBOARD = 7
 
 
 class OrderKind(IntEnum):
@@ -205,13 +208,56 @@ class Snapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class PlayerInfo:
+    player_id: int
+    unit_id: int
+    team: int
+    kind: int
+    """The player's hero, like UnitState.kind."""
+    kills: int
+    deaths: int
+    assists: int
+    respawn_in: float
+    """Seconds until the hero respawns; 0 while alive."""
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class KillInfo:
+    tick: int
+    killer: int
+    """Unit id (a hero or a structure)."""
+    victim: int
+
+
+@dataclass(frozen=True, slots=True)
+class Scoreboard:
+    """Server -> client, a few times per second: who is playing and their scores.
+
+    Not reliable: each one replaces the last. Recent kills are repeated for a while.
+    """
+
+    tick: int
+    players: tuple[PlayerInfo, ...]
+    kills: tuple[KillInfo, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class Disconnect:
     """Either direction: the sender is leaving or kicking the receiver."""
 
     reason: str
 
 
-type Message = ConnectRequest | ConnectAccept | ConnectReject | ClientInput | Snapshot | Disconnect
+type Message = (
+    ConnectRequest
+    | ConnectAccept
+    | ConnectReject
+    | ClientInput
+    | Snapshot
+    | Scoreboard
+    | Disconnect
+)
 
 
 # --- Encoding -----------------------------------------------------------------------------
@@ -275,32 +321,55 @@ def _encode(msg: Message) -> bytes:
             w.string(msg.reason)
         case ClientInput():
             w = _Writer(MsgType.CLIENT_INPUT)
-            w.u32(msg.ack_tick)
-            w.u32(msg.first_seq)
-            w.u8(len(msg.orders))
-            for order in msg.orders:
-                match order:
-                    case MoveOrder(target=t):
-                        w.u8(OrderKind.MOVE)
-                        w.f32(t.x)
-                        w.f32(t.y)
-                    case StopOrder():
-                        w.u8(OrderKind.STOP)
-                    case AttackOrder(target_id=target_id):
-                        w.u8(OrderKind.ATTACK)
-                        w.u32(target_id)
-                    case CastOrder(slot=slot, target=t):
-                        w.u8(OrderKind.CAST)
-                        w.u8(slot)
-                        w.f32(t.x)
-                        w.f32(t.y)
+            _write_input(w, msg)
         case Snapshot():
             w = _Writer(MsgType.SNAPSHOT)
             _write_snapshot(w, msg)
+        case Scoreboard():
+            w = _Writer(MsgType.SCOREBOARD)
+            _write_scoreboard(w, msg)
         case Disconnect():
             w = _Writer(MsgType.DISCONNECT)
             w.string(msg.reason)
     return w.finish()
+
+
+def _write_input(w: _Writer, msg: ClientInput) -> None:
+    w.u32(msg.ack_tick)
+    w.u32(msg.first_seq)
+    w.u8(len(msg.orders))
+    for order in msg.orders:
+        match order:
+            case MoveOrder(target=t):
+                w.u8(OrderKind.MOVE)
+                w.f32(t.x)
+                w.f32(t.y)
+            case StopOrder():
+                w.u8(OrderKind.STOP)
+            case AttackOrder(target_id=target_id):
+                w.u8(OrderKind.ATTACK)
+                w.u32(target_id)
+            case CastOrder(slot=slot, target=t):
+                w.u8(OrderKind.CAST)
+                w.u8(slot)
+                w.f32(t.x)
+                w.f32(t.y)
+
+
+def _write_scoreboard(w: _Writer, msg: Scoreboard) -> None:
+    w.u32(msg.tick)
+    w.u8(len(msg.players))
+    for p in msg.players:
+        w.raw(
+            _PLAYER_INFO.pack(
+                p.player_id, p.unit_id, p.team, p.kind,
+                p.kills, p.deaths, p.assists, p.respawn_in,
+            )
+        )  # fmt: skip
+        w.string(p.name)
+    w.u8(len(msg.kills))
+    for k in msg.kills:
+        w.raw(_KILL_INFO.pack(k.tick, k.killer, k.victim))
 
 
 def _write_snapshot(w: _Writer, msg: Snapshot) -> None:
@@ -396,6 +465,17 @@ class _Reader:
             radius, direction, angle, duration,
         )  # fmt: skip
 
+    def player_info(self) -> PlayerInfo:
+        pid, uid, team, kind, kills, deaths, assists, respawn = self._unpack(_PLAYER_INFO)
+        return PlayerInfo(
+            int(pid), int(uid), int(team), int(kind), int(kills), int(deaths), int(assists),
+            _finite(float(respawn)), self.string(),
+        )  # fmt: skip
+
+    def kill_info(self) -> KillInfo:
+        tick, killer, victim = self._unpack(_KILL_INFO)
+        return KillInfo(int(tick), int(killer), int(victim))
+
     def ability_state(self) -> AbilityState:
         ability, left, total = self._unpack(_ABILITY_STATE)
         return AbilityState(int(ability), _finite(float(left)), _finite(float(total)))
@@ -446,6 +526,10 @@ def decode(data: bytes) -> Message:
             abilities = tuple(r.ability_state() for _ in range(r.u8()))
             me = SelfState(abilities, r.f32())
             msg = Snapshot(tick, last_seq, units, projectiles, events, me)
+        case MsgType.SCOREBOARD:
+            tick = r.u32()
+            players = tuple(r.player_info() for _ in range(r.u8()))
+            msg = Scoreboard(tick, players, tuple(r.kill_info() for _ in range(r.u8())))
         case MsgType.DISCONNECT:
             msg = Disconnect(r.string())
     r.end()

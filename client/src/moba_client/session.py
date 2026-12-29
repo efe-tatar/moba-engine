@@ -13,6 +13,7 @@ from moba_shared.protocol import (
     Disconnect,
     Order,
     ProtocolError,
+    Scoreboard,
     Snapshot,
     decode,
     encode,
@@ -39,6 +40,8 @@ class ClientSession:
         self.accept: ConnectAccept | None = None
         self.close_reason: str | None = None
         self.snapshots = SnapshotBuffer()
+        self.scoreboard: Scoreboard | None = None
+        """The newest scoreboard: players, their scores, recent kills."""
         self._pending: list[tuple[int, Order]] = []
         """Orders the server has not confirmed yet, with their sequence numbers."""
         self._next_seq = 1
@@ -71,6 +74,9 @@ class ClientSession:
                 self._last_heard = now
                 self._pending = [(s, o) for s, o in self._pending if s > msg.last_order_seq]
                 self.snapshots.add(msg)
+            case Scoreboard() if self.state is SessionState.CONNECTED:
+                if self.scoreboard is None or msg.tick > self.scoreboard.tick:
+                    self.scoreboard = msg
             case Disconnect() if self.state is not SessionState.CLOSED:
                 self._close(f"disconnected: {msg.reason}")
             case _:

@@ -1,0 +1,26 @@
+# Ability icon: Embers falling into a marked circle.
+# 16x16 pixels; "." is transparent.
+pixels = """
+................
+...y......y.....
+...y...y..o..y..
+...o...y.....y..
+...W...o..y..o..
+..y....W..y..W..
+..y...y...o.....
+..o...y...W..y..
+..W...o......o..
+......W.........
+....rrrrrrrr....
+..rr........rr..
+.r....oyyo....r.
+..rr........rr..
+....rrrrrrrr....
+................
+"""
+
+[palette]
+W = "#fff6c0"
+y = "#ffd040"
+o = "#ff8a1c"
+r = "#c8321a"

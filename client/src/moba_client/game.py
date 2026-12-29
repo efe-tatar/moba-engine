@@ -8,16 +8,20 @@ import moderngl
 
 from moba_client import hud
 from moba_client.connection import Connection
+from moba_client.icons import load_icons
 from moba_client.input import ABILITY_ACTIONS, DEFAULT_BINDINGS, Action, key_label
 from moba_client.interpolation import UnitView
 from moba_client.render.camera import Camera
 from moba_client.render.renderer import Decal, Renderer, team_color
+from moba_client.render.ui_atlas import UiAtlas
 from moba_shared.geometry import Vec2
 from moba_shared.protocol import AttackOrder, CastOrder, MoveOrder, StopOrder
 
 if TYPE_CHECKING:  # this name only exists in glfw's type stubs
     from glfw import _GLFWwindowPointerT as Window  # pyright: ignore[reportPrivateUsage]
 
+WINDOW_SIZE = (1280, 720)
+"""Size of the window when not full screen."""
 EDGE_SCROLL_PX = 12
 PAN_SPEED = 0.9
 """Camera pan speed, in screen heights per second."""
@@ -31,7 +35,6 @@ PICK_RADIUS = 0.6
 """How far from a unit's centre (in cells) a click still selects it."""
 STRUCTURE_PICK_HEIGHT = 1.4
 STRUCTURE_PICK_RADIUS = 1.2
-RESPAWN_TOTAL = 5.0
 
 
 class GameClient:
@@ -43,6 +46,8 @@ class GameClient:
         self.renderer = Renderer(self.ctx)
         self.renderer.unit_kinds = conn.data.unit_kinds
         self.renderer.structure_kinds = frozenset(conn.data.structures)
+        self.atlas = UiAtlas(load_icons(conn.data_dir))
+        self.renderer.set_ui_atlas(self.atlas)
         self.camera = Camera()
         self.camera_locked = False
         self._map_ready = False
@@ -111,24 +116,40 @@ class GameClient:
         decals += hud.event_decals(snapshots.events())
 
         self.renderer.draw(self.camera, self._units, snapshots.projectiles(), decals, dt)
-        self._draw_hud(me)
+        self._draw_hud()
         if now - self._last_title >= TITLE_INTERVAL:
             self._last_title = now
             self._update_title()
 
-    def _draw_hud(self, me: UnitView | None) -> None:
+    def _draw_hud(self) -> None:
         w, h = glfw.get_framebuffer_size(self.window)
-        latest = self.conn.session.snapshots.latest
-        data = self.conn.data
-        me_id = self.conn.my_unit_id
-        rects = hud.unit_bars(
-            self.camera, self._units, me_id, data, w, h,
-            lambda u: self.renderer.unit_height(u.id, u.pos),
-        )  # fmt: skip
-        if latest is not None:
-            rects += hud.ability_bar(latest.me, me, data, w, h)
-            rects += hud.death_overlay(latest.me, w, h, RESPAWN_TOTAL)
-        self.renderer.draw_ui(rects, w, h)
+        win_w, win_h = glfw.get_window_size(self.window)
+        mx, my = glfw.get_cursor_pos(self.window)
+        if win_w and win_h:
+            mx, my = mx * w / win_w, my * h / win_h
+        session = self.conn.session
+        latest = session.snapshots.latest
+        accept = session.accept
+        state = hud.HudInput(
+            width=w,
+            height=h,
+            data=self.conn.data,
+            camera=self.camera,
+            units=self._units,
+            me=latest.me if latest else None,
+            my_unit=self.conn.my_unit_id,
+            my_player=accept.player_id if accept else None,
+            tick=latest.tick if latest else 0,
+            tick_rate=accept.tick_rate if accept else 30,
+            scoreboard=session.scoreboard,
+            teams=self.conn.map.teams if self.conn.map else 0,
+            key_labels=tuple(key_label(self.bindings[a]) for a in ABILITY_ACTIONS),
+            mouse=(mx, my),
+            show_scoreboard=self._held(Action.SCOREBOARD),
+            height_of=lambda u: self.renderer.unit_height(u.id, u.pos),
+            portrait=self.renderer.portrait,
+        )
+        self.renderer.draw_ui(hud.build_hud(state, self.atlas), w, h)
 
     def _me(self) -> UnitView | None:
         return next((u for u in self._units if u.id == self.conn.my_unit_id), None)
@@ -244,8 +265,27 @@ class GameClient:
         elif key == self.bindings[Action.STOP]:
             self.conn.order(StopOrder())
             self._click = None
+        elif key == self.bindings[Action.FULLSCREEN]:
+            self._toggle_fullscreen()
         elif key == self.bindings[Action.QUIT]:
             glfw.set_window_should_close(self.window, True)
+
+    def _toggle_fullscreen(self) -> None:
+        """Between full screen on the current monitor and a centred window."""
+        window = self.window
+        if glfw.get_window_monitor(window):
+            monitor = glfw.get_primary_monitor()
+            mode = glfw.get_video_mode(monitor)
+            w, h = WINDOW_SIZE
+            x, y = (mode.size.width - w) // 2, (mode.size.height - h) // 2
+            # None means windowed (GLFW docs); the type stubs do not allow it.
+            glfw.set_window_monitor(window, None, x, y, w, h, 0)  # pyright: ignore[reportArgumentType]
+        else:
+            monitor = glfw.get_primary_monitor()
+            mode = glfw.get_video_mode(monitor)
+            glfw.set_window_monitor(
+                window, monitor, 0, 0, mode.size.width, mode.size.height, mode.refresh_rate
+            )
 
     def _on_mouse_button(self, _window: "Window", button: int, action: int, _mods: int) -> None:
         if button == glfw.MOUSE_BUTTON_RIGHT and action == glfw.PRESS:
