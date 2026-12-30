@@ -32,6 +32,7 @@ class UnitView:
     health: int = 1
     max_health: int = 1
     resources: tuple[ResourceState, ...] = ()
+    shield: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +154,7 @@ def _view_at(u: UnitState, pos: Vec2, facing: float) -> UnitView:
         health=u.health,
         max_health=u.max_health,
         resources=u.resources,
+        shield=u.shield,
     )
 
 

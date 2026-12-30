@@ -16,7 +16,7 @@ MAX_PACKET_SIZE = 1200
 """Stay under typical internet MTUs so packets are never fragmented."""
 
 _HEADER = struct.Struct("<4sB")
-_UNIT_STATE = struct.Struct("<IHBBfffHHB")
+_UNIT_STATE = struct.Struct("<IHBBfffHHHB")
 _RESOURCE_STATE = struct.Struct("<BHH")
 _PROJECTILE_STATE = struct.Struct("<IIBff")
 _EVENT_STATE = struct.Struct("<IIBBffffff")
@@ -150,10 +150,16 @@ class UnitState:
     """Rounded up, so a living unit never shows 0."""
     max_health: int
     resources: tuple[ResourceState, ...] = ()
+    shield: int = 0
+    """Damage its shields can still absorb."""
 
     @property
     def dead(self) -> bool:
         return bool(self.flags & UNIT_DEAD)
+
+
+ORB_ID_BASE = 0xF000_0000
+"""A hero's orb is sent as a projectile with id ORB_ID_BASE + the owner's unit id."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -426,7 +432,7 @@ def _write_snapshot(w: _Writer, msg: Snapshot) -> None:
         w.raw(
             _UNIT_STATE.pack(
                 u.id, u.team, u.kind, u.flags, u.pos.x, u.pos.y, u.facing,
-                u.health, u.max_health, len(u.resources),
+                u.health, u.max_health, min(u.shield, 0xFFFF), len(u.resources),
             )
         )  # fmt: skip
         for r in u.resources:
@@ -488,11 +494,11 @@ class _Reader:
             raise ProtocolError("invalid UTF-8") from None
 
     def unit_state(self) -> UnitState:
-        uid, team, kind, flags, x, y, facing, hp, max_hp, n = self._unpack(_UNIT_STATE)
+        uid, team, kind, flags, x, y, facing, hp, max_hp, shield, n = self._unpack(_UNIT_STATE)
         resources = tuple(self.resource_state() for _ in range(int(n)))
         return UnitState(
             int(uid), int(team), int(kind), int(flags), self._vec(x, y),
-            _finite(float(facing)), int(hp), int(max_hp), resources,
+            _finite(float(facing)), int(hp), int(max_hp), resources, int(shield),
         )  # fmt: skip
 
     def resource_state(self) -> ResourceState:

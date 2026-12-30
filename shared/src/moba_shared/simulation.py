@@ -12,7 +12,16 @@ from moba_shared.game_data import GameData, HeroDef, StructureDef
 from moba_shared.geometry import Vec2
 from moba_shared.map_data import MapData
 from moba_shared.pathfinding import find_path
-from moba_shared.units import AbilitySlot, EventKind, LiveProjectile, Pool, Unit, VisualEvent
+from moba_shared.units import (
+    AbilitySlot,
+    EventKind,
+    LiveProjectile,
+    LiveZone,
+    Orb,
+    Pool,
+    Unit,
+    VisualEvent,
+)
 
 EVENT_LIFETIME_TICKS = 30
 """Visual events are kept this long so every client gets them, even after packet loss."""
@@ -28,6 +37,7 @@ class Simulation:
         self.tick = 0
         self.units: dict[int, Unit] = {}
         self.projectiles: dict[int, LiveProjectile] = {}
+        self.zones: list[LiveZone] = []
         self.events: list[VisualEvent] = []
         self.deaths: list[tuple[int, int]] = []
         """(unit, killer) pairs from the last step."""
@@ -61,6 +71,8 @@ class Simulation:
         unit.attack = hero.attack
         unit.pools = [Pool(p.resource, p.start, p.max, p.regen, p.start) for p in hero.pools]
         unit.slots = [AbilitySlot(a) for a in hero.abilities]
+        if hero.orb is not None:
+            unit.orb = Orb(unit.id, pos, hero.orb.leash, hero.orb.return_speed, attached=unit.id)
         return unit
 
     def spawn_structure(self, structure: StructureDef, team: int, pos: Vec2) -> Unit:
@@ -79,6 +91,9 @@ class Simulation:
         unit.health = unit.max_health
         unit.damaged_by.clear()
         unit.path.clear()
+        if unit.orb is not None:  # the orb comes back with its owner
+            unit.orb.pos, unit.orb.attached = pos, unit.id
+            unit.orb.flying_to = unit.orb.follow = None
         for pool in unit.pools:
             pool.value = pool.start
 
@@ -137,17 +152,13 @@ class Simulation:
             combat.run_effects(self, effects, ctx)
 
         for unit in list(self.units.values()):
-            if unit.dead:
-                continue
-            if combat.update_dash(self, unit):
-                continue
-            if unit.stunned(self.time):
-                continue  # keeps its orders and carries on once the stun ends
-            if unit.structure is not None:
-                self._pick_structure_target(unit)
-            combat.update_attack(self, unit)
-            if unit.windup_until is None:
-                self._move(unit)
+            if not unit.dead:
+                self._act(unit)
+
+        for unit in list(self.units.values()):
+            if unit.orb is not None and not unit.dead:
+                combat.update_orb(self, unit)
+        self.zones = [z for z in self.zones if combat.update_zone(self, z)]
 
         for projectile in list(self.projectiles.values()):
             if not combat.update_projectile(self, projectile):
@@ -155,6 +166,18 @@ class Simulation:
 
         self.tick += 1
         self.events = [e for e in self.events if e.tick > self.tick - EVENT_LIFETIME_TICKS]
+
+    def _act(self, unit: Unit) -> None:
+        """A living unit's turn: dash, or attack and walk."""
+        if combat.update_dash(self, unit):
+            return
+        if unit.stunned(self.time):
+            return  # keeps its orders and carries on once the stun ends
+        if unit.structure is not None:
+            self._pick_structure_target(unit)
+        combat.update_attack(self, unit)
+        if unit.windup_until is None:
+            self._move(unit)
 
     def _apply(self, command: Command) -> None:
         unit = self.living(command.unit_id)

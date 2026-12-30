@@ -101,17 +101,21 @@ Resources are generic. A **resource type** (`data/resources/*.toml`) has a name 
 | Effect | What it does |
 |---|---|
 | `projectile` | Flies in the cast direction; stops at the first enemy or passes through (`pierce`). Walls stop it, void does not. Runs `on_hit` effects. |
-| `area` | Circle or cone, at the target point or around the caster. Runs its effects on every enemy inside. |
+| `area` | Circle or cone, at the target point, around the caster or around the caster's orb (`at = "target" / "caster" / "orb"`). Runs its effects on every enemy inside. |
+| `zone` | An area that stays for `duration` (at the same places as `area`) and, every `interval`, runs `allies` effects on allies inside (the caster included) and `enemies` effects on enemies inside. Short status durations make them wear off soon after leaving. |
+| `orb_move` | Sends the caster's orb flying to the target point, where it stays. |
+| `orb_attach` | Sends the caster's orb to the ally nearest the target point (else to the caster), where it sticks; its `effects` run on that ally. |
+| `shield` | Absorbs `amount` damage before health does, for `duration`. Shows as a white segment on the health bar. |
 | `dash` | Moves the caster in a straight line to the target point; walls and void stop it. |
 | `delay` | Waits, optionally shows a warning circle, then runs its effects. |
 | `damage` | Instant damage. |
 | `damage_over_time` | Total damage spread over a duration (burning...). |
-| `pull` | Drags the target to the caster's side. The target can't act while being dragged, and its move order is cancelled. |
+| `pull` | Drags the target to the caster's side, or with `toward = "center"` (inside an area) to the area's centre. The target can't act while being dragged, and its move order is cancelled. |
 | `speed` | Multiplies movement speed for a while (`multiplier` above 1 is faster, below 1 is slower). |
 | `stun` | The target can't move, attack or cast for a while. It keeps its orders and carries on afterwards. |
 | `empower_attack` | The next basic attack within `duration` also runs `effects` on its target. It can make the attack available right away (`reset`). |
 
-**Who an effect applies to:** inside `on_hit` or `area`, effects hit the unit concerned. At the top level of an ability, status effects (`speed`, `stun`, `empower_attack`) apply to the caster, and damage needs a target. Chains such as "fast, then slow" use `delay`.
+**Who an effect applies to:** inside `on_hit` or `area`, effects hit the unit concerned. At the top level of an ability, status effects (`speed`, `stun`, `empower_attack`, `shield`) apply to the caster, and damage needs a target. Chains such as "fast, then slow" use `delay`.
 
 Data files are checked strictly: unknown keys, wrong types and references to missing abilities or resources are errors that name the file and the place.
 
@@ -121,7 +125,9 @@ Data files are checked strictly: unknown keys, wrong types and references to mis
 |---|---|---|---|
 | **Yusuf** | `yusuf` | Fire drake pup, ranged. Q Fire Spit (projectile + burn), W Scorch (cone), E Hop (dash), R Ember Rain (delayed area). | Playable |
 | **Hooker** | `hooker` | Heavy steam robot, melee. Q Hook (projectile + pull), W Overdrive (speed boost, then a slow), E Power Punch (next attack: bonus damage + stun), R Shockwave (damage + slow around himself). | Playable |
-| **Zalim Büşra** | `zalim_busra` | Mid-range mage with a controllable orb; her abilities act where the orb is. | Next (needs the orb, shields, allies) |
+| **Zalim Büşra** | `zalim_busra` | Sorceress with an orb, ranged. Q Fling (the orb flies to a spot and stays), W Ripple (damage around the orb, then a zone that speeds allies and slows enemies), E Guard (the orb sticks to an ally or herself and shields them), R Implosion (damage around the orb, enemies dragged to its centre). | Playable |
+
+**Orbs.** A hero with an `[orb]` section (`leash`, `return_speed`) has an orb. It starts stuck to its owner and moves with whoever it sticks to. It flies back to its owner when she walks more than `leash` cells from it while it rests, when the ally holding it dies or wanders off that far, and when she respawns. Orbs float, so walls do not stop them. Snapshots send it like a projectile with id `ORB_ID_BASE + owner`; its visual says whether it is held (`orb_held`, drawn circling the holder) or not (`orb`).
 
 ---
 
@@ -205,7 +211,17 @@ The **server is its own program**. On LAN, one friend runs it next to their own 
 - **Ability icons** are 16x16 pixel art in `data/icons/<ability id>.toml` (a palette and one character per pixel). Ability files have a `description` for the tooltip.
 - **Bottom panel:** a live 3D portrait of your hero, the four abilities with the key label for your keyboard layout, a clockwise cooldown sweep with the seconds left, the cost under each slot (dimmed when you cannot pay it), and health and resource bars with numbers. Hovering an ability shows its name, cost, cooldown and description.
 - **Top:** team kills either side of the game clock (or just the clock in free-for-all), your K/D/A, and a kill feed that fades after a few seconds.
-- **Over units:** player names above health bars (green you, blue allies, red enemies).
+- **Over units:** player names above health bars (green you, blue allies, red enemies). Bars have a notch every 100 health (500 on structures), and the chunk just lost stays pale for a moment, then drains. "Stunned" or "Slowed" shows under the bar.
+
+## 9c. Readability
+
+The battlefield follows a contrast order: quiet ground, clear characters, bright effects.
+
+- **Ground:** floor textures keep about half their contrast, slightly darker and less saturated. Decorative fire glows less than spells.
+- **Heroes** wear their own colours (Yusuf orange, Hooker mustard), so you can tell who is who. The team shows in the ring under your hero and in the health bar colour.
+- **Hover:** the unit under the cursor gets a rim: red for an enemy, blue for a teammate. An enemy wins over a teammate, so a red rim always means "a right-click attacks this". Nothing else is outlined.
+- **Hits:** a unit that takes a hit flashes white for a moment, and the damage floats up from it (red when it is you, green for heals). Small ticks such as burns pool into one number and do not flash. All of this is worked out on the client from health changes.
+- **Danger:** areas that are about to be hit pulse red and fill up until they go off. Walking within 3 cells of an enemy turret's range shows its circle, stronger as you get closer and tinted once you are inside.
 - **Tab (hold):** the scoreboard, by team, with each player's portrait, hero, K/D/A and respawn timer.
 - The server sends a `Scoreboard` message three times per second: every player (name, team, hero, kills, deaths, assists, respawn time) and the kills of the last few seconds. Damaging a hero up to 10 seconds before it dies counts as an assist.
 

@@ -210,6 +210,10 @@ def test_renderer_draws_a_frame() -> None:
             Decal(1.5, 1.5, 2.0, (1, 0.5, 0), 0.6, 0.1, 0.6, 0.3, 0.6),
         ]
         renderer.draw(camera, units, projectiles, decals, 1 / 60)
+        assert renderer._outline_count == 0  # pyright: ignore[reportPrivateUsage]
+        renderer.highlight, renderer.flash = (4, (0.9, 0.25, 0.2)), {2: 0.7}
+        renderer.draw(camera, units, projectiles, decals, 1 / 60)
+        assert renderer._outline_count > 0  # pyright: ignore[reportPrivateUsage]
         renderer.set_ui_atlas(UiAtlas({}))
         portrait = renderer.portrait("hooker", 1, live=True)
         assert renderer.portrait("hooker", 1, live=True) == portrait  # kept, redrawn

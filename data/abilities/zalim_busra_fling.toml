@@ -1,0 +1,11 @@
+# Q: the orb flies to the target point and stays there.
+name = "Fling"
+description = "Sends the orb flying to a spot, where it stays. Her other spells go off around it."
+cooldown = 3
+cost = { mana = 30 }
+targeting = "point"
+range = 8.5
+
+[[effects]]
+type = "orb_move"
+speed = 15

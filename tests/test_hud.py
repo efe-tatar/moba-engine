@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from moba_client import hud
+from moba_client.feedback import Feedback
 from moba_client.icons import ICON_SIZE, load_icons, parse_icon
 from moba_client.interpolation import UnitView
 from moba_client.render import font
@@ -195,4 +196,25 @@ def test_warning_grows_as_the_hit_approaches() -> None:
     event = EventState(1, 10, EventKind.WARNING, 0, Vec2(3, 3), 2.0, 0, 6.28, 1.0)
     early = hud.event_decals([(event, 0.25)])
     late = hud.event_decals([(event, 0.75)])
-    assert early[1].radius < late[1].radius
+    assert early[-1].radius < late[-1].radius  # the filling disc
+
+
+def test_bars_show_the_lost_chunk_and_notches() -> None:
+    feedback = Feedback()
+    feedback.trail = {1: 600.0}
+    p = hud.Painter(ATLAS)
+    hud.unit_bars(p, hud_input(feedback=feedback), None)
+    assert any(r.color == hud.LOST_HEALTH for r in p.rects)
+    notches = [r for r in p.rects if r.color == hud.BAR_BACK and r.w < 2]
+    assert len(notches) == 2 * 5  # two 600-health units, a notch every 100
+
+
+def test_damage_numbers_rise_over_the_unit() -> None:
+    feedback = Feedback()
+    feedback.update([yusuf(2, team=1)], 0.0, 0.016)
+    feedback.update([yusuf(2, team=1, health=400)], 0.1, 0.016)
+    early, late = hud.Painter(ATLAS), hud.Painter(ATLAS)
+    hud.floating_numbers(early, hud_input(feedback=feedback, now=0.1))
+    hud.floating_numbers(late, hud_input(feedback=feedback, now=0.5))
+    assert early.rects and late.rects
+    assert min(r.y for r in late.rects) < min(r.y for r in early.rects)

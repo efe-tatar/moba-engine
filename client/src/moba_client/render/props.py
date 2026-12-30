@@ -28,6 +28,8 @@ SPARKLE: Color = (0.62, 0.86, 1.0)
 LANTERN_LIGHT = ((2.6, 1.6, 0.75), 5.5)
 """Linear colour and radius of a lantern's light."""
 BRAZIER_LIGHT = ((4.0, 2.0, 0.7), 8.0)
+BRAZIER_GLOW = 0.5
+"""Decor fire glows, but less than spells: effects should be the brightest thing on screen."""
 SPARKLES = 320
 RAIL_HEIGHTS = (0.42, 0.78)
 
@@ -160,7 +162,9 @@ def _brazier(props: Props, x: float, y: float, z: float) -> None:
         (-0.05, -0.05, 1.78, 0.22, (1.0, 0.78, 0.30)),
         (0.08, 0.1, 2.02, 0.12, (1.0, 0.90, 0.55)),
     ):
-        props.boxes.append(box((x + dx, y + h, z + dz), (size, size, size), color, 1.0, yaw=h))
+        props.boxes.append(
+            box((x + dx, y + h, z + dz), (size, size, size), color, BRAZIER_GLOW, yaw=h)
+        )
     color, radius = BRAZIER_LIGHT
     props.lights.append(Light((x, y + 1.6, z), color, radius))
 

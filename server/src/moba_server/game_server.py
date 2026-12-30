@@ -11,10 +11,12 @@ from dataclasses import dataclass, replace
 
 from moba_shared.commands import AttackCommand, CastCommand, MoveCommand, StopCommand
 from moba_shared.constants import PROTOCOL_VERSION, TICK_RATE
+from moba_shared.effects import Visual
 from moba_shared.game_data import GameData
 from moba_shared.geometry import Vec2
 from moba_shared.map_data import MapData
 from moba_shared.protocol import (
+    ORB_ID_BASE,
     UNIT_DEAD,
     UNIT_EMPOWERED,
     UNIT_HASTED,
@@ -142,6 +144,15 @@ class GameServer:
         units = tuple(self._unit_state(u) for u in self.sim.units.values())
         projectiles = tuple(
             ProjectileState(p.id, p.owner, p.visual, p.pos) for p in self.sim.projectiles.values()
+        ) + tuple(
+            ProjectileState(
+                ORB_ID_BASE + u.id,
+                u.id,
+                Visual.ORB_HELD if u.orb.attached else Visual.ORB,
+                u.orb.pos,
+            )
+            for u in self.sim.units.values()
+            if u.orb is not None and not u.dead
         )
         events = tuple(
             EventState(
@@ -318,7 +329,7 @@ class GameServer:
         )
         return UnitState(
             u.id, u.team, kind, self._flags(u), u.pos, u.facing,
-            math.ceil(u.health), math.ceil(u.max_health), resources,
+            math.ceil(u.health), math.ceil(u.max_health), resources, math.ceil(u.shield()),
         )  # fmt: skip
 
     def _flags(self, u: Unit) -> int:

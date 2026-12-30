@@ -69,6 +69,14 @@ class AbilityDef:
 
 
 @dataclass(frozen=True, slots=True)
+class OrbDef:
+    """A hero with an `[orb]` section has an orb (see units.Orb)."""
+
+    leash: float
+    return_speed: float
+
+
+@dataclass(frozen=True, slots=True)
 class HeroDef:
     id: str
     name: str
@@ -80,6 +88,7 @@ class HeroDef:
     pools: tuple[PoolDef, ...]
     abilities: tuple[str, ...]
     """Ability ids for the slots at spawn (slot 0 = first ability key)."""
+    orb: OrbDef | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,12 +247,21 @@ def _hero(hid: str, t: Table) -> HeroDef:
         attack=attack_def,
         pools=tuple(pools),
         abilities=tuple(t.strings("abilities")),
+        orb=_orb(t.table("orb")),
     )
     if hero.radius >= 0.5:
         raise stats.error("'radius' must be below 0.5 to fit through 1-cell corridors")
     stats.done()
     t.done()
     return hero
+
+
+def _orb(t: Table | None) -> OrbDef | None:
+    if t is None:
+        return None
+    orb = OrbDef(t.number("leash", 12, minimum=1), t.number("return_speed", 14, minimum=0.1))
+    t.done()
+    return orb
 
 
 def _required(t: Table, key: str) -> Table:

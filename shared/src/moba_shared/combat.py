@@ -15,11 +15,15 @@ from moba_shared.effects import (
     Delay,
     Effect,
     EmpowerAttack,
+    OrbAttach,
+    OrbMove,
     Projectile,
     Pull,
+    Shield,
     SpeedChange,
     Stun,
     Visual,
+    Zone,
 )
 from moba_shared.geometry import Vec2
 from moba_shared.grid import Cell
@@ -28,6 +32,9 @@ from moba_shared.units import (
     DamageOverTimeStatus,
     EventKind,
     LiveProjectile,
+    LiveZone,
+    Orb,
+    ShieldStatus,
     SpeedStatus,
     Unit,
 )
@@ -42,6 +49,10 @@ PROJECTILE_STEP = 0.2
 """Projectiles move in steps of at most this many cells, so they cannot skip a unit."""
 PULL_GAP = 0.15
 """Space left between a pulled unit and the one pulling it."""
+ALLY_PICK_RADIUS = 1.5
+"""orb_attach picks the ally this close to the target point (else the caster)."""
+ORB_CATCH = 0.1
+"""An orb flying to a unit sticks to it once this close."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +65,8 @@ class CastContext:
     """Unit vector."""
     target: int | None = None
     """The unit an effect applies to (inside on_hit / area effects)."""
+    center: Vec2 | None = None
+    """Centre of the area or zone an effect runs in (for pulls to the centre)."""
 
 
 # --- Casting ------------------------------------------------------------------------------
@@ -128,14 +141,16 @@ def run_effect(sim: "Simulation", effect: Effect, ctx: CastContext) -> None:
                 caster.dash_to = ctx.target_point
                 caster.dash_speed = speed
                 caster.windup_until = None
-        case Pull(speed=speed):
-            _pull(sim, ctx, speed)
-        case SpeedChange() | Stun() | EmpowerAttack():
+        case Pull():
+            _pull(sim, ctx, effect)
+        case SpeedChange() | Stun() | EmpowerAttack() | Shield():
             target = _status_target(sim, ctx)
             if target is not None and (
                 target.structure is None or isinstance(effect, EmpowerAttack)
             ):
                 _apply_status(sim, target, effect)
+        case OrbMove() | OrbAttach() | Zone():
+            _run_orb_or_zone(sim, effect, ctx)
         case Delay():
             sim.schedule(sim.time + effect.seconds, effect.effects, ctx)
             if effect.warning_radius > 0:
@@ -143,6 +158,22 @@ def run_effect(sim: "Simulation", effect: Effect, ctx: CastContext) -> None:
                     EventKind.WARNING, Visual.NONE, ctx.target_point,
                     effect.warning_radius, 0.0, math.tau, effect.seconds,
                 )  # fmt: skip
+
+
+def _run_orb_or_zone(
+    sim: "Simulation", effect: OrbMove | OrbAttach | Zone, ctx: CastContext
+) -> None:
+    match effect:
+        case OrbMove(speed=speed):
+            orb = _orb_of(sim, ctx.caster)
+            if orb is not None:
+                orb.attached = orb.follow = None
+                orb.flying_to = ctx.target_point
+                orb.speed = speed
+        case OrbAttach():
+            _orb_attach(sim, effect, ctx)
+        case Zone():
+            _start_zone(sim, effect, ctx)
 
 
 def _hurt(sim: "Simulation", target: Unit, effect: Damage | DamageOverTime, source: int) -> None:
@@ -155,9 +186,11 @@ def _hurt(sim: "Simulation", target: Unit, effect: Damage | DamageOverTime, sour
 
 
 def _apply_status(
-    sim: "Simulation", target: Unit, effect: SpeedChange | Stun | EmpowerAttack
+    sim: "Simulation", target: Unit, effect: SpeedChange | Stun | EmpowerAttack | Shield
 ) -> None:
     match effect:
+        case Shield(amount=amount, duration=duration):
+            target.shields.append(ShieldStatus(amount, sim.time + duration))
         case SpeedChange(multiplier=multiplier, duration=duration):
             target.speed_changes.append(SpeedStatus(multiplier, sim.time + duration))
         case Stun(duration=duration):
@@ -176,38 +209,166 @@ def _status_target(sim: "Simulation", ctx: CastContext) -> Unit | None:
     return sim.living(ctx.target if ctx.target is not None else ctx.caster)
 
 
-def _pull(sim: "Simulation", ctx: CastContext, speed: float) -> None:
+def _pull(sim: "Simulation", ctx: CastContext, pull: Pull) -> None:
     target, caster = sim.living(ctx.target), sim.living(ctx.caster)
     if target is None or caster is None or target is caster or target.structure is not None:
         return  # structures cannot be moved
-    offset = target.pos - caster.pos
-    distance = offset.length()
-    gap = caster.radius + target.radius + PULL_GAP
-    if distance <= gap:
-        return
-    target.dash_to = caster.pos + offset * (gap / distance)
-    target.dash_speed = speed
+    if pull.toward == "center":
+        if ctx.center is None or target.pos.distance_to(ctx.center) < 1e-3:
+            return
+        destination = ctx.center
+    else:
+        offset = target.pos - caster.pos
+        distance = offset.length()
+        gap = caster.radius + target.radius + PULL_GAP
+        if distance <= gap:
+            return
+        destination = caster.pos + offset * (gap / distance)
+    target.dash_to = destination
+    target.dash_speed = pull.speed
     target.forced = True
     target.path.clear()
     target.move_goal = None
     target.windup_until = None
 
 
+def _anchor_point(sim: "Simulation", at: str, ctx: CastContext) -> Vec2 | None:
+    """Where an area or zone goes: the target point, the caster or the caster's orb."""
+    if at == "target":
+        return ctx.target_point
+    caster = sim.living(ctx.caster)
+    if caster is None:
+        return None
+    if at == "orb":
+        return caster.orb.pos if caster.orb is not None else None
+    return caster.pos
+
+
 def _run_area(sim: "Simulation", area: Area, ctx: CastContext) -> None:
-    caster = sim.units.get(ctx.caster)
-    if area.at == "caster":
-        if caster is None or caster.dead:
-            return
-        center = caster.pos
-    else:
-        center = ctx.target_point
+    center = _anchor_point(sim, area.at, ctx)
+    if center is None:
+        return
     direction = ctx.direction.angle()
     sim.emit(EventKind.BURST, area.visual, center, area.radius, direction, area.angle, 0.4)
     for unit in list(sim.units.values()):
         if unit.dead or unit.team == ctx.team:
             continue
         if _in_area(area, center, direction, unit):
-            run_effects(sim, area.effects, replace(ctx, target=unit.id))
+            run_effects(sim, area.effects, replace(ctx, target=unit.id, center=center))
+
+
+# --- Zones --------------------------------------------------------------------------------
+
+
+def _start_zone(sim: "Simulation", zone: Zone, ctx: CastContext) -> None:
+    center = _anchor_point(sim, zone.at, ctx)
+    if center is None:
+        return
+    live = LiveZone(
+        team=ctx.team,
+        caster=ctx.caster,
+        center=center,
+        radius=zone.radius,
+        until=sim.time + zone.duration,
+        next_at=sim.time,
+        interval=zone.interval,
+        allies=zone.allies,
+        enemies=zone.enemies,
+    )
+    sim.zones.append(live)
+    sim.emit(EventKind.BURST, zone.visual, center, zone.radius, 0.0, math.tau, zone.duration)
+
+
+def update_zone(sim: "Simulation", zone: LiveZone) -> bool:
+    """Run a zone's effects when due. Returns False once it is over."""
+    if sim.time >= zone.until:
+        return False
+    if sim.time < zone.next_at:
+        return True
+    zone.next_at += zone.interval
+    ctx = CastContext(
+        zone.caster, zone.team, zone.center, zone.center, Vec2(1.0, 0.0), center=zone.center
+    )
+    for unit in list(sim.units.values()):
+        if unit.dead or unit.pos.distance_to(zone.center) > zone.radius + unit.radius:
+            continue
+        effects = zone.allies if unit.team == zone.team else zone.enemies
+        run_effects(sim, effects, replace(ctx, target=unit.id))
+    return True
+
+
+# --- Orbs ---------------------------------------------------------------------------------
+
+
+def _orb_of(sim: "Simulation", unit_id: int) -> Orb | None:
+    caster = sim.living(unit_id)
+    return caster.orb if caster is not None else None
+
+
+def _orb_attach(sim: "Simulation", effect: OrbAttach, ctx: CastContext) -> None:
+    caster = sim.living(ctx.caster)
+    if caster is None or caster.orb is None:
+        return
+    allies = [
+        u for u in sim.units.values()
+        if not u.dead and u.team == caster.team and u.structure is None
+        and u.pos.distance_to(ctx.target_point) <= ALLY_PICK_RADIUS + u.radius
+    ]  # fmt: skip
+    ally = min(allies, key=lambda u: (u.pos.distance_to(ctx.target_point), u.id), default=caster)
+    orb = caster.orb
+    orb.flying_to = None
+    orb.attached = None
+    orb.follow = ally.id
+    orb.speed = effect.speed
+    run_effects(sim, effect.effects, replace(ctx, target=ally.id))
+
+
+def update_orb(sim: "Simulation", owner: Unit) -> None:
+    """Move an orb along: stick to its unit, fly on, or come back when left too far behind."""
+    orb = owner.orb
+    if orb is None:
+        return
+    if orb.attached is not None:
+        holder = sim.living(orb.attached)
+        if holder is not None and (
+            holder is owner or holder.pos.distance_to(owner.pos) <= orb.leash
+        ):
+            orb.pos = holder.pos
+            return
+        _send_home(orb, owner)  # the ally died or wandered off: come back
+    if orb.follow is not None:
+        target = sim.living(orb.follow)
+        if target is None or (
+            target is not owner and target.pos.distance_to(owner.pos) > orb.leash
+        ):
+            _send_home(orb, owner)
+            target = owner
+        if _fly(orb, target.pos, orb.speed * sim.dt):
+            orb.attached, orb.follow = target.id, None
+        return
+    if orb.flying_to is not None:
+        if _fly(orb, orb.flying_to, orb.speed * sim.dt):
+            orb.flying_to = None
+        return
+    if orb.pos.distance_to(owner.pos) > orb.leash:  # resting, but she walked away
+        _send_home(orb, owner)
+
+
+def _send_home(orb: Orb, owner: Unit) -> None:
+    orb.attached = orb.flying_to = None
+    orb.follow = owner.id
+    orb.speed = orb.return_speed
+
+
+def _fly(orb: Orb, goal: Vec2, step: float) -> bool:
+    """Move towards a point; True on arrival. Orbs float, so walls do not stop them."""
+    offset = goal - orb.pos
+    distance = offset.length()
+    if distance <= max(step, ORB_CATCH):
+        orb.pos = goal
+        return True
+    orb.pos = orb.pos + offset * (step / distance)
+    return False
 
 
 def _in_area(area: Area, center: Vec2, direction: float, unit: Unit) -> bool:
@@ -231,6 +392,11 @@ def damage(sim: "Simulation", target: Unit, amount: float, source: int) -> None:
         return
     if source != target.id:
         target.damaged_by[source] = sim.time
+    for shield in target.shields:  # shields soak up damage first, oldest first
+        soaked = min(shield.amount, amount)
+        shield.amount -= soaked
+        amount -= soaked
+    target.shields = [s for s in target.shields if s.amount > 0]
     target.health -= amount
     if target.health <= 0:
         kill(sim, target, source)
@@ -249,6 +415,7 @@ def kill(sim: "Simulation", unit: Unit, killer: int) -> None:
     unit.speed_changes.clear()
     unit.stunned_until = 0.0
     unit.empowered = None
+    unit.shields.clear()
     sim.deaths.append((unit.id, killer))
 
 
@@ -263,6 +430,7 @@ def update_statuses(sim: "Simulation", unit: Unit) -> None:
             return
     unit.dots = [d for d in unit.dots if d.until > sim.time]
     unit.speed_changes = [s for s in unit.speed_changes if s.until > sim.time]
+    unit.shields = [s for s in unit.shields if s.until > sim.time]
     if unit.empowered is not None and unit.empowered.until <= sim.time:
         unit.empowered = None
 

@@ -1,0 +1,26 @@
+# Ability icon: An orb sending out rings.
+# 16x16 pixels; "." is transparent.
+pixels = """
+................
+.....rrrrrr.....
+...rr......rr...
+..r..........r..
+.r....vvvv....r.
+.r...vppppv...r.
+r...vpwwpppv...r
+r...vpwppppv...r
+r...vppppppv...r
+r...vppppppv...r
+.r...vppppv...r.
+.r....vvvv....r.
+..r..........r..
+...rr......rr...
+.....rrrrrr.....
+................
+"""
+
+[palette]
+v = "#5a2a8a"
+p = "#b46cf0"
+w = "#f2dcff"
+r = "#8ee0ff"

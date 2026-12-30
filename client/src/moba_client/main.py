@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import glfw
 
-from moba_client.game import WINDOW_SIZE, GameClient
+from moba_client.game import WINDOW_SIZE, GameClient, set_fullscreen
 from moba_client.settings import load_settings, settings_path
 from moba_shared.constants import DEFAULT_PORT
 from moba_shared.data_reader import DataError
@@ -65,14 +65,13 @@ def main() -> None:
 
 
 def create_window(fullscreen: bool) -> "Window | None":
-    """Full screen at the monitor's own resolution and refresh rate, or a 1280x720 window."""
-    monitor = glfw.get_primary_monitor() if fullscreen else None
-    if monitor is None:
-        return glfw.create_window(WINDOW_SIZE[0], WINDOW_SIZE[1], "MOBA", None, None)
-    mode = glfw.get_video_mode(monitor)
-    glfw.window_hint(glfw.REFRESH_RATE, mode.refresh_rate)  # same mode as the desktop:
-    glfw.window_hint(glfw.AUTO_ICONIFY, False)  # no flicker, and alt-tab stays smooth
-    return glfw.create_window(mode.size.width, mode.size.height, "MOBA", monitor, None)
+    """Borderless full screen (alt-tab friendly), or a 1280x720 window."""
+    glfw.window_hint(glfw.VISIBLE, False)  # shown once placed, so it does not jump around
+    window = glfw.create_window(WINDOW_SIZE[0], WINDOW_SIZE[1], "MOBA", None, None)
+    if window:
+        set_fullscreen(window, fullscreen)
+        glfw.show_window(window)
+    return window
 
 
 if __name__ == "__main__":

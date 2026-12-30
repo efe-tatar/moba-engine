@@ -1,0 +1,27 @@
+# Ability icon: A shield with the orb on it.
+# 16x16 pixels; "." is transparent.
+pixels = """
+................
+..gggggggggggg..
+..gssssssssssg..
+..gssssssssssg..
+..gsssvvvvsssg..
+..gssvpwwpvssg..
+..gssvpwppvssg..
+..gssvppppvssg..
+..gsssvvvvsssg..
+...gssssssssg...
+...gssssssssg...
+....gssssssg....
+.....gssssg.....
+......gssg......
+.......gg.......
+................
+"""
+
+[palette]
+g = "#e8be52"
+s = "#d4dbe8"
+v = "#5a2a8a"
+p = "#b46cf0"
+w = "#f2dcff"

@@ -1,0 +1,34 @@
+# W: damages around the orb and leaves a zone there: allies inside speed up, enemies slow.
+name = "Ripple"
+description = "Damages enemies around the orb. For 3 seconds the spot speeds up allies and slows enemies."
+cooldown = 8
+cost = { mana = 60 }
+targeting = "self"
+
+[[effects]]
+type = "area"
+at = "orb"
+radius = 2
+visual = "orb_pulse"
+
+  [[effects.effects]]
+  type = "damage"
+  amount = 90
+
+[[effects]]
+type = "zone"
+at = "orb"
+radius = 2
+duration = 3
+interval = 0.25
+visual = "orb_zone"
+
+  [[effects.allies]]
+  type = "speed"
+  multiplier = 1.35
+  duration = 0.3        # a little over the interval: wears off soon after leaving
+
+  [[effects.enemies]]
+  type = "speed"
+  multiplier = 0.7
+  duration = 0.3

@@ -61,6 +61,7 @@ PROJECTILE_LOOKS: dict[int, tuple[float, tuple[float, float, float]]] = {
     Visual.FIRE_SPIT: (0.32, (1.0, 0.78, 0.25)),
     Visual.HOOK: (0.30, (0.55, 0.57, 0.62)),
     Visual.TURRET_BOLT: (0.30, (0.75, 0.90, 1.0)),
+    Visual.ORB_BOLT: (0.20, (0.85, 0.50, 1.0)),
 }
 """Visual -> (cube size, colour) for projectiles."""
 TURRET_SHOT_HEIGHT = 2.4
@@ -70,8 +71,19 @@ STUN_STARS = 3
 STUN_HEIGHT = 1.5
 HEIGHT_FOLLOW = 14.0
 """How fast a unit's drawn height catches up with the ground under it (per second)."""
+ORB_COLOR = (0.80, 0.45, 1.0)
+ORB_HEIGHT = 1.05
+"""A hero's orb floats this high, bobbing a little."""
+ORB_ORBIT = 0.6
+"""Radius of the circle an orb draws around the unit holding it."""
+ORB_LIGHT = ((1.6, 0.8, 2.4), 3.5)
+ORB_VISUALS = frozenset({Visual.ORB, Visual.ORB_HELD})
 CRYSTAL_LIGHT = 3.2
 """Strength of the light a structure's team crystal casts."""
+OUTLINE_WIDTH = 0.05
+"""Width (world units) of the rim around the unit under the cursor."""
+FLASH_EMISSIVE = 0.35
+"""How much a unit that was just hit glows, at the start of its flash."""
 
 type RGBA = tuple[float, float, float, float]
 
@@ -144,10 +156,15 @@ class Renderer:
         self.structure_kinds: frozenset[str] = frozenset()
         """Kinds that are structures: they do not turn, and leave a wreck when destroyed."""
         self.world: BlockWorld | None = None
+        self.highlight: tuple[int, tuple[float, float, float]] | None = None
+        """(unit id, sRGB colour): the unit under the cursor, drawn with a rim of that colour."""
+        self.flash: dict[int, float] = {}
+        """Unit id -> 0..1: how white it is drawn (just took a hit)."""
         self._time = 0.0
         self._heights: dict[int, float] = {}
         self._terrain_prog = self._program("terrain")
         self._unit_prog = self._program("unit")
+        self._outline_prog = self._program("outline")
         self._decal_prog = self._program("decal")
         self._ui_prog = self._program("ui")
         self._shadow_terrain_prog = self._program("shadow_terrain", "shadow")
@@ -166,6 +183,16 @@ class Renderer:
         self._instances = ctx.buffer(reserve=MAX_INSTANCES * INSTANCE_FLOATS * 4, dynamic=True)
         self._unit_vao, self._unit_shadow_vao = self._box_vaos(self._instances)
         self._instance_count = 0
+        self._outlines = ctx.buffer(reserve=MAX_INSTANCES * INSTANCE_FLOATS * 4, dynamic=True)
+        self._outline_vao = _vertex_array(
+            ctx,
+            self._outline_prog,
+            [
+                (self._cube, "3f 12x", "in_pos"),
+                (self._outlines, "16f 4f/i", "i_model", "i_color"),
+            ],
+        )
+        self._outline_count = 0
         self._props_vao: moderngl.VertexArray | None = None
         self._props_shadow_vao: moderngl.VertexArray | None = None
         self._props = Props([], [])
@@ -261,7 +288,7 @@ class Renderer:
         self._fill_instances(units, projectiles, dt)
 
         self._shadow_pass()
-        self._scene_pass(camera, self._lights(units))
+        self._scene_pass(camera, self._lights(units, projectiles))
         self._decal_pass(camera, decals)
         self.post.finish(target)  # bloom, tone mapping, grading -> target
 
@@ -274,8 +301,12 @@ class Renderer:
             heights[u.id] = old + (ground - old) * ease
         self._heights = heights
 
-    def _lights(self, units: list[UnitView]) -> list[Light]:
+    def _lights(self, units: list[UnitView], projectiles: list[ProjectileView]) -> list[Light]:
         lights = list(self._props.lights)
+        for p in projectiles:
+            if p.visual in ORB_VISUALS:
+                x, y, z = self._orb_spot(p, units)
+                lights.append(Light((x, y, z), *ORB_LIGHT))
         for u in units:
             if not u.dead and self._kind(u) in self.structure_kinds:
                 c = team_color(u.team)
@@ -344,6 +375,11 @@ class Renderer:
             self._props_vao.render(instances=len(self._props.boxes))
         if self._instance_count:
             self._unit_vao.render(instances=self._instance_count)
+        if self._outline_count:
+            _write(self._outline_prog, "u_view_proj", view_proj)
+            ctx.cull_face = "front"
+            self._outline_vao.render(instances=self._outline_count)
+            ctx.cull_face = "back"
 
     def _decal_pass(self, camera: Camera, decals: list[Decal]) -> None:
         """Shapes painted on the ground, blended over the scene."""
@@ -477,7 +513,8 @@ class Renderer:
         """Pose every unit and projectile into the instance buffer."""
         self.walk.forget_except({u.id for u in units})
         data = bytearray()
-        count = 0
+        rims = bytearray()
+        count = rim_count = 0
         for u in units:
             kind = self._kind(u)
             structure = kind in self.structure_kinds
@@ -490,18 +527,36 @@ class Renderer:
             facing = 0.0 if structure else u.facing
             y = self.unit_height(u.id, u.pos)
             color = team_color(u.team)
+            flash = self.flash.get(u.id, 0.0)
+            rim = None if u.dead else self._rim(u)
             for part, matrix in zip(
                 parts, pose(parts, u.pos.x, u.pos.y, facing, swing, y), strict=True
             ):
+                r, g, b = part_color(part, color)
+                if flash > 0:
+                    r, g, b = r + (1 - r) * flash, g + (1 - g) * flash, b + (1 - b) * flash
+                emissive = max(part_emissive(part), FLASH_EMISSIVE * flash)
                 data += matrix.to_bytes()
-                data += struct.pack("4f", *part_color(part, color), part_emissive(part))
+                data += struct.pack("4f", r, g, b, emissive)
                 count += 1
+                if rim is not None and part_emissive(part) == 0:  # glowing bits need none
+                    rims += matrix.to_bytes() + rim
+                    rim_count += 1
             if u.flags & UNIT_STUNNED:
                 count += self._stun_stars(data, u, y)
         count = self._fill_projectiles(data, count, units, projectiles)
         if count:
             self._instances.write(bytes(data))
+        if rim_count:
+            self._outlines.write(bytes(rims))
         self._instance_count = count
+        self._outline_count = rim_count
+
+    def _rim(self, u: UnitView) -> bytes | None:
+        """Outline of a unit: only the one under the cursor has one."""
+        if self.highlight is None or self.highlight[0] != u.id:
+            return None
+        return struct.pack("4f", *_linear(self.highlight[1]), OUTLINE_WIDTH)
 
     def _fill_projectiles(
         self,
@@ -514,6 +569,9 @@ class Renderer:
         for p in projectiles:
             if count >= MAX_INSTANCES - 64:
                 break
+            if p.visual in ORB_VISUALS:
+                count += self._orb(data, p, units)
+                continue
             owner = owners.get(p.owner)
             y = self._projectile_height(p, owner)
             if p.visual == Visual.HOOK and owner is not None:
@@ -531,6 +589,31 @@ class Renderer:
             data += struct.pack("4f", *color, 1.0)
             count += 1
         return count
+
+    def _orb_spot(self, p: ProjectileView, units: list[UnitView]) -> tuple[float, float, float]:
+        """Where an orb floats: circling the unit holding it, or bobbing where it rests."""
+        bob = 0.06 * math.sin(self._time * 2.5 + p.owner)
+        holder = None
+        if p.visual == Visual.ORB_HELD:  # sent at the holder's position
+            holder = min(units, key=lambda u: (u.dead, u.pos.distance_to(p.pos)), default=None)
+        if holder is not None:
+            angle = self._time * 1.8 + p.owner
+            x = p.pos.x + math.cos(angle) * ORB_ORBIT
+            z = p.pos.y + math.sin(angle) * ORB_ORBIT
+            return x, self.unit_height(holder.id, holder.pos) + ORB_HEIGHT + bob, z
+        return p.pos.x, self.ground_height(p.pos.x, p.pos.y) + ORB_HEIGHT + bob, p.pos.y
+
+    def _orb(self, data: bytearray, p: ProjectileView, units: list[UnitView]) -> int:
+        """A glowing orb: two turning cubes make a little star."""
+        center = glm.vec3(*self._orb_spot(p, units))
+        light = tuple(c + (1 - c) * 0.5 for c in ORB_COLOR)
+        for size, color, spin in ((0.30, ORB_COLOR, 1.2), (0.22, light, -1.7)):
+            m = glm.translate(center)
+            m = glm.rotate(m, self._time * spin, glm.normalize(glm.vec3(0.3, 1.0, 0.2)))
+            m = glm.rotate(m, math.pi / 4, glm.vec3(1.0, 0.0, 0.0))
+            data += glm.scale(m, glm.vec3(size)).to_bytes()
+            data += struct.pack("4f", *color, 0.85)
+        return 2
 
     def _projectile_height(self, p: ProjectileView, owner: UnitView | None) -> float:
         """Flies at the height it was thrown from; turret bolts dive from the crystal."""

@@ -11,6 +11,7 @@ import moderngl
 from moba_client import hud, menu
 from moba_client.connection import Connection
 from moba_client.discovery import ServerBrowser
+from moba_client.feedback import Feedback
 from moba_client.icons import load_icons
 from moba_client.input import ABILITY_ACTIONS, DEFAULT_BINDINGS, Action, key_label
 from moba_client.interpolation import UnitView
@@ -85,6 +86,7 @@ class GameClient:
         self.camera = Camera()
         self.camera_locked = False
         self._in_game = False
+        self.feedback = Feedback()
         self._centered_once = False
         self._menu_map = _menu_map(data_dir)
         self._menu_time = 0.0
@@ -197,6 +199,7 @@ class GameClient:
         self._click = None
         self.camera = Camera()
         self.camera_locked = False
+        self.feedback = Feedback()
         self._on_resize(self.window, *glfw.get_framebuffer_size(self.window))
         self.menu.connecting = False
         self.menu.status = ""
@@ -249,15 +252,20 @@ class GameClient:
         ):
             self._move_to_cursor(now)
 
+        self.feedback.update(self._units, now, dt)
+        self.renderer.flash = self.feedback.flashes(now)
+        self.renderer.highlight = None if self.paused else self._highlight()
+
         decals: list[Decal] = []
         if me is not None and not me.dead:
-            decals.append(Decal(me.pos.x, me.pos.y, 0.55, team_color(me.team), 0.9, 0.14))
+            decals.append(Decal(me.pos.x, me.pos.y, 0.6, team_color(me.team), 1.0, 0.22))
         if self._click is not None:
             pos, at = self._click
             age = (now - at) / CLICK_MARKER_TIME
             if age < 1.0:
                 radius = 0.45 - 0.25 * age
                 decals.append(Decal(pos.x, pos.y, radius, (0.55, 1.0, 0.45), 1.0 - age, 0.3))
+        decals += hud.turret_ranges(self._units, me, conn.data)
         decals += hud.status_decals(self._units)
         decals += hud.event_decals(snapshots.events())
 
@@ -291,6 +299,8 @@ class GameClient:
             show_scoreboard=self._held(Action.SCOREBOARD) and not self.paused,
             height_of=lambda u: self.renderer.unit_height(u.id, u.pos),
             portrait=self.renderer.portrait,
+            feedback=self.feedback,
+            now=time.perf_counter(),
         )
         rects = hud.build_hud(state, self.atlas)
         if self.paused:
@@ -352,13 +362,28 @@ class GameClient:
         if target is not None:
             self._live.order(CastOrder(slot, target))
 
+    def _highlight(self) -> tuple[int, tuple[float, float, float]] | None:
+        """The unit under the cursor gets a rim: red for an enemy (what a right-click would
+        attack, so it always wins), else blue for a teammate."""
+        enemy = self._enemy_under_cursor()
+        if enemy is not None:
+            return enemy.id, hud.ENEMY_HEALTH[:3]
+        ally = self._unit_under_cursor(allies=True)
+        return (ally.id, hud.ALLY_HEALTH[:3]) if ally is not None else None
+
     def _enemy_under_cursor(self) -> UnitView | None:
+        return self._unit_under_cursor(allies=False)
+
+    def _unit_under_cursor(self, allies: bool) -> UnitView | None:
+        """The enemy (or teammate) whose hitbox the cursor is over; never yourself."""
         mx, my = glfw.get_cursor_pos(self.window)
         w, h = glfw.get_window_size(self.window)
         me = self._me()
         best: tuple[float, UnitView] | None = None
         for u in self._units:
-            if u.dead or u.id == self._live.my_unit_id or (me is not None and u.team == me.team):
+            if u.dead or u.id == self._live.my_unit_id:
+                continue
+            if (me is not None and u.team == me.team) != allies:
                 continue
             structure = hud.is_structure(u, self._live.data)
             radius = STRUCTURE_PICK_RADIUS if structure else PICK_RADIUS
@@ -439,21 +464,7 @@ class GameClient:
             self.menu.type_text(chr(codepoint))
 
     def _toggle_fullscreen(self) -> None:
-        """Between full screen on the current monitor and a centred window."""
-        window = self.window
-        if glfw.get_window_monitor(window):
-            monitor = glfw.get_primary_monitor()
-            mode = glfw.get_video_mode(monitor)
-            w, h = WINDOW_SIZE
-            x, y = (mode.size.width - w) // 2, (mode.size.height - h) // 2
-            # None means windowed (GLFW docs); the type stubs do not allow it.
-            glfw.set_window_monitor(window, None, x, y, w, h, 0)  # pyright: ignore[reportArgumentType]
-        else:
-            monitor = glfw.get_primary_monitor()
-            mode = glfw.get_video_mode(monitor)
-            glfw.set_window_monitor(
-                window, monitor, 0, 0, mode.size.width, mode.size.height, mode.refresh_rate
-            )
+        set_fullscreen(self.window, not is_fullscreen(self.window))
 
     def _on_mouse_button(self, _window: "Window", button: int, action: int, _mods: int) -> None:
         if action != glfw.PRESS:
@@ -504,3 +515,30 @@ def _menu_map(data_dir: Path) -> MapData | None:
 def _sentence(reason: str) -> str:
     text = reason.removeprefix("ERROR: ").strip()
     return text[:1].upper() + text[1:] + ("" if text.endswith((".", "!", ")")) else ".")
+
+
+# --- full screen ---------------------------------------------------------------------------
+# Borderless: a plain window without a frame, covering the monitor. It looks like exclusive
+# full screen, but Windows treats it as a normal window, so alt-tab and other monitors work.
+
+
+def is_fullscreen(window: "Window") -> bool:
+    return not glfw.get_window_attrib(window, glfw.DECORATED)
+
+
+def set_fullscreen(window: "Window", fullscreen: bool) -> None:
+    """Borderless over the primary monitor, or a framed window centred on it."""
+    monitor = glfw.get_primary_monitor()
+    mode = glfw.get_video_mode(monitor)
+    mx, my = glfw.get_monitor_pos(monitor)
+    if fullscreen:
+        glfw.set_window_attrib(window, glfw.DECORATED, False)
+        glfw.set_window_pos(window, mx, my)
+        glfw.set_window_size(window, mode.size.width, mode.size.height)
+    else:
+        glfw.set_window_attrib(window, glfw.DECORATED, True)
+        w, h = WINDOW_SIZE
+        glfw.set_window_size(window, w, h)
+        glfw.set_window_pos(
+            window, mx + (mode.size.width - w) // 2, my + (mode.size.height - h) // 2
+        )

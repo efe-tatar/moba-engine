@@ -8,6 +8,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from moba_client.feedback import NUMBER_TIME, Feedback
 from moba_client.interpolation import UnitView
 from moba_client.render import font
 from moba_client.render.camera import Camera
@@ -19,6 +20,7 @@ from moba_shared.protocol import (
     UNIT_EMPOWERED,
     UNIT_HASTED,
     UNIT_SLOWED,
+    UNIT_STUNNED,
     EventState,
     PlayerInfo,
     Scoreboard,
@@ -48,13 +50,34 @@ ALLY_HEALTH: RGBA = (0.30, 0.60, 0.95, 1.0)
 COOLDOWN: RGBA = (0.0, 0.0, 0.0, 0.68)
 NO_RESOURCE: RGBA = (0.10, 0.16, 0.42, 0.55)
 DEAD: RGBA = (0.2, 0.2, 0.2, 0.6)
+LOST_HEALTH: RGBA = (1.0, 0.93, 0.78, 0.9)
+SHIELD: RGBA = (0.90, 0.92, 0.96, 1.0)
+DAMAGE_NUMBER: RGBA = (1.0, 0.95, 0.85, 1.0)
+HURT_NUMBER: RGBA = (1.0, 0.38, 0.32, 1.0)
+HEAL_NUMBER: RGBA = (0.45, 1.0, 0.45, 1.0)
+BIG_HIT = 150
+"""Hits this big get bigger numbers."""
+WARNING_COLOR = (1.0, 0.22, 0.12)
+TURRET_RANGE_COLOR = (1.0, 0.30, 0.22)
+TURRET_RANGE_MARGIN = 3.0
+"""An enemy turret's range shows once you are this close to its edge."""
+TURRET_RANGE_LINE = 0.14
+"""Width of that circle's line, in cells."""
 TEAM_NAMES = ("Blue", "Red", "Green", "Orange", "Purple", "Cyan", "Pink")
 EVENT_COLORS: dict[int, tuple[float, float, float]] = {
     Visual.FLAME: (1.0, 0.55, 0.12),
     Visual.EMBER: (1.0, 0.35, 0.10),
     Visual.SHOCKWAVE: (0.75, 0.88, 1.0),
+    Visual.ORB_PULSE: (0.80, 0.50, 1.0),
+    Visual.ORB_ZONE: (0.70, 0.55, 1.0),
+    Visual.ORB_COLLAPSE: (0.90, 0.32, 1.0),
 }
-GLOWING_EVENTS: dict[int, float] = {Visual.FLAME: 2.2, Visual.EMBER: 2.6}
+GLOWING_EVENTS: dict[int, float] = {
+    Visual.FLAME: 2.2,
+    Visual.EMBER: 2.6,
+    Visual.ORB_PULSE: 1.8,
+    Visual.ORB_COLLAPSE: 2.4,
+}
 """Event decals that glow (bloom), and how much."""
 STATUS_RINGS: tuple[tuple[int, float, tuple[float, float, float]], ...] = (
     (UNIT_SLOWED, 0.62, (0.35, 0.55, 1.0)),
@@ -184,6 +207,9 @@ class HudInput:
     show_scoreboard: bool
     height_of: Callable[[UnitView], float]
     portrait: PortraitFn
+    feedback: Feedback | None = None
+    now: float = 0.0
+    """Clock the feedback was updated with."""
     names: dict[int, str] = field(default_factory=dict[int, str])
     """Unit id -> player name (filled in by build_hud from the scoreboard)."""
 
@@ -194,6 +220,7 @@ def build_hud(hud: HudInput, atlas: UiAtlas) -> list[Rect]:
     hud.names = {pl.unit_id: pl.name for pl in players}
     my_unit = next((u for u in hud.units if u.id == hud.my_unit), None)
     unit_bars(p, hud, my_unit)
+    floating_numbers(p, hud)
     if hud.me is not None:
         bottom_panel(p, hud, my_unit)
         death_overlay(p, hud)
@@ -216,33 +243,95 @@ def _scale(hud: HudInput) -> tuple[float, int, int]:
 
 def unit_bars(p: Painter, hud: HudInput, my_unit: UnitView | None) -> None:
     """Health (and resource) bars over every living unit: green you, blue allies, red foes."""
-    _, _, small = _scale(hud)
+    unit, _, _ = _scale(hud)
+    size = max(1.0, unit)  # bars grow with the window, never shrink below their base size
+    name_scale = max(1, round(1.5 * unit))
     data, w, h = hud.data, hud.width, hud.height
     for u in hud.units:
         if u.dead:
             continue
         structure = is_structure(u, data)
         head = STRUCTURE_HEAD_HEIGHT if structure else HEAD_HEIGHT
-        bar_w = STRUCTURE_BAR_W if structure else BAR_W
+        bar_w = (STRUCTURE_BAR_W if structure else BAR_W) * size
+        bar_h, res_h = BAR_H * size, RES_H * size
         screen = hud.camera.to_screen(u.pos, hud.height_of(u) + head, w, h)
         if screen is None:
             continue
-        x, y = screen[0] - bar_w / 2, screen[1] - BAR_H
-        total_h = BAR_H + RES_H * len(u.resources)
+        x, y = screen[0] - bar_w / 2, screen[1] - bar_h
+        total_h = bar_h + res_h * len(u.resources)
         p.rect(x - 1, y - 1, bar_w + 2, total_h + 2, BAR_BACK)
         color = ENEMY_HEALTH
         if u.id == hud.my_unit:
             color = MY_HEALTH
         elif my_unit is not None and u.team == my_unit.team:
             color = ALLY_HEALTH
-        p.rect(x, y, bar_w * u.health / max(1, u.max_health), BAR_H, color)
+        top = max(1, u.max_health, u.health + u.shield)  # a shield can overfill the bar
+        trail = hud.feedback.trail.get(u.id, u.health) if hud.feedback else u.health
+        if trail > u.health:  # the chunk just lost, draining away
+            p.rect(x, y, bar_w * min(1.0, trail / top), bar_h, LOST_HEALTH)
+        health_w = bar_w * u.health / top
+        p.rect(x, y, health_w, bar_h, color)
+        if u.shield > 0:
+            p.rect(x + health_w, y, bar_w * u.shield / top, bar_h, SHIELD)
+        p.rect(x, y, health_w, max(1.0, bar_h * 0.25), (1, 1, 1, 0.18))
+        _ticks(p, x, y, bar_w, bar_h, top)
         for i, r in enumerate(u.resources):
             res_color = hex_color(data.resources[data.resource_ids[r.resource]].color)
             fill = r.value / max(1, r.max)
-            p.rect(x, y + BAR_H + RES_H * i, bar_w * fill, RES_H, res_color)
+            p.rect(x, y + bar_h + res_h * i, bar_w * fill, res_h, res_color)
         name = hud.names.get(u.id)
         if name:
-            p.text_center(name, screen[0], y - font.GLYPH_HEIGHT * small - 3, small)
+            p.text_center(name, screen[0], y - font.GLYPH_HEIGHT * name_scale - 4, name_scale)
+        status = _status_label(u.flags)
+        if status:
+            label, label_color = status
+            p.text_center(label, screen[0], y + total_h + 4, name_scale, label_color)
+
+
+def _ticks(p: Painter, x: float, y: float, w: float, h: float, max_health: int) -> None:
+    """A notch every 100 health (every 500 on big bars), so amounts can be read at a glance."""
+    step = 100 if max_health <= 1500 else 500
+    for value in range(step, max_health, step):
+        tx = x + w * value / max_health
+        major = value % 1000 == 0
+        p.rect(tx, y, max(1.0, w / 96), h if major else h * 0.6, BAR_BACK)
+
+
+def _status_label(flags: int) -> tuple[str, RGBA] | None:
+    if flags & UNIT_STUNNED:
+        return "Stunned", (1.0, 0.86, 0.30, 1.0)
+    if flags & UNIT_SLOWED:
+        return "Slowed", (0.55, 0.72, 1.0, 1.0)
+    return None
+
+
+def floating_numbers(p: Painter, hud: HudInput) -> None:
+    """Damage (and heals) rising from the units that took them."""
+    if hud.feedback is None:
+        return
+    unit, big, _ = _scale(hud)
+    where = {u.id: u for u in hud.units}
+    for n in hud.feedback.numbers:
+        u = where.get(n.unit)
+        if u is None:
+            continue
+        age = (hud.now - n.born) / NUMBER_TIME
+        head = STRUCTURE_HEAD_HEIGHT if is_structure(u, hud.data) else HEAD_HEIGHT
+        screen = hud.camera.to_screen(u.pos, hud.height_of(u) + head, hud.width, hud.height)
+        if screen is None:
+            continue
+        if n.heal:
+            color = HEAL_NUMBER
+        elif n.unit == hud.my_unit:
+            color = HURT_NUMBER
+        else:
+            color = DAMAGE_NUMBER
+        alpha = 1.0 if age < 0.6 else max(0.0, (1.0 - age) / 0.4)
+        scale = big + 1 if n.amount >= BIG_HIT else big
+        text = f"+{n.amount}" if n.heal else str(n.amount)
+        x = screen[0] + n.lane * 14 * unit
+        y = screen[1] - 54 * unit - age * 40 * unit  # starts above the name tag
+        p.text_center(text, x, y, scale, (*color[:3], alpha))
 
 
 # --- bottom: portrait, abilities, bars --------------------------------------------------------
@@ -288,8 +377,16 @@ def bottom_panel(p: Painter, hud: HudInput, my_unit: UnitView | None) -> None:
     by = y0 + pad + slot + 24 * unit
     if my_unit is not None:
         hp = f"{my_unit.health} / {my_unit.max_health}"
-        p.bar(ax, by, abilities_w, 16 * unit, my_unit.health / max(1, my_unit.max_health),
-              MY_HEALTH, hp)  # fmt: skip
+        if my_unit.shield > 0:
+            hp += f"  +{my_unit.shield}"
+        top = max(1, my_unit.max_health, my_unit.health + my_unit.shield)
+        p.bar(ax, by, abilities_w, 16 * unit, my_unit.health / top, MY_HEALTH)
+        if my_unit.shield > 0:
+            sx = ax + abilities_w * my_unit.health / top
+            p.rect(sx, by, abilities_w * my_unit.shield / top, 16 * unit, SHIELD)
+        bar_h = 16 * unit
+        scale = max(1, int(bar_h // font.GLYPH_HEIGHT))
+        p.text_center(hp, ax + abilities_w / 2, by + (bar_h - font.GLYPH_HEIGHT * scale) / 2, scale)
         for r in my_unit.resources[:1]:
             res = data.resources[data.resource_ids[r.resource]]
             p.bar(ax, by + 20 * unit, abilities_w, 11 * unit, r.value / max(1, r.max),
@@ -566,16 +663,57 @@ def status_decals(units: list[UnitView]) -> list[Decal]:
     return decals
 
 
+def turret_ranges(units: list[UnitView], me: UnitView | None, data: GameData) -> list[Decal]:
+    """The reach of enemy turrets near you: faint as you come close, strong once inside."""
+    if me is None or me.dead:
+        return []
+    decals: list[Decal] = []
+    for u in units:
+        if u.dead or u.team == me.team:
+            continue
+        defn = data.structures.get(kind_id(u.kind, data) or "")
+        if defn is None or defn.attack is None:
+            continue
+        reach = defn.attack.range
+        distance = me.pos.distance_to(u.pos)
+        if distance > reach + TURRET_RANGE_MARGIN:
+            continue
+        near = 1.0 - max(0.0, distance - reach) / TURRET_RANGE_MARGIN
+        line = TURRET_RANGE_LINE / reach  # decal widths are fractions of the radius
+        alpha = 0.25 + 0.6 * near
+        decals.append(
+            Decal(u.pos.x, u.pos.y, reach, TURRET_RANGE_COLOR, alpha, line, intensity=1.4)
+        )
+        if distance <= reach:
+            decals.append(Decal(u.pos.x, u.pos.y, reach, TURRET_RANGE_COLOR, 0.07, 0.0, 1.0))
+    return decals
+
+
 def event_decals(events: list[tuple[EventState, float]]) -> list[Decal]:
     decals: list[Decal] = []
     for e, age in events:
         progress = age / e.duration if e.duration > 0 else 1.0
         x, z = e.pos.x, e.pos.y
-        if e.kind == EventKind.WARNING:
-            decals.append(Decal(x, z, e.radius, (1.0, 0.25, 0.15), 0.9, 0.06))
-            decals.append(Decal(x, z, e.radius * progress, (1.0, 0.25, 0.15), 0.35, 0.0, 1.0))
+        if e.kind == EventKind.WARNING:  # loud on purpose: this is about to hurt
+            pulse = 0.8 + 0.2 * math.sin(age * 20.0)
+            decals.append(Decal(x, z, e.radius, WARNING_COLOR, pulse, 0.12, 0.0, intensity=1.8))
+            decals.append(Decal(x, z, e.radius, WARNING_COLOR, 0.16, 0.0, 1.0))
+            decals.append(
+                Decal(x, z, e.radius * progress, WARNING_COLOR, 0.42, 0.0, 1.0, intensity=1.3)
+            )
             continue
         color = EVENT_COLORS.get(e.visual, (1.0, 1.0, 1.0))
+        if e.visual == Visual.ORB_ZONE:  # stays put, fades only at the end
+            fade = min(1.0, (1.0 - progress) * 4)
+            decals.append(Decal(x, z, e.radius, color, 0.7 * fade, 0.06, 0.0, intensity=1.3))
+            decals.append(Decal(x, z, e.radius, color, 0.12 * fade, 0.0, 1.0))
+            continue
+        if e.visual == Visual.ORB_COLLAPSE:  # a ring rushing inwards
+            radius = e.radius * (1.0 - 0.75 * progress)
+            decals.append(
+                Decal(x, z, radius, color, 0.9 * (1 - progress), 0.12, 0.3, intensity=2.4)
+            )
+            continue
         fade = 1.0 - progress
         half = e.angle / 2 if e.angle < math.tau - 1e-3 else math.pi
         glow = GLOWING_EVENTS.get(e.visual, 1.0)

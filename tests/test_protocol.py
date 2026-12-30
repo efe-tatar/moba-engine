@@ -57,6 +57,7 @@ MESSAGES: list[Message] = [
                 (ResourceState(1, 300, 400),),
             ),
             UnitState(2, 0, 0, UNIT_DEAD, Vec2(0, 0), 0, 0, 600),
+            UnitState(3, 1, 3, 0, Vec2(1, 1), 0, 400, 540, (), shield=160),
         ),
         (ProjectileState(7, 1, 1, Vec2(2.5, 2.5)),),
         (EventState(8, 98, 1, 3, Vec2(1, 2), 2.25, 0.5, 1.25, 0.5),),

@@ -40,6 +40,44 @@ class SpeedStatus:
 
 
 @dataclass(slots=True)
+class ShieldStatus:
+    amount: float
+    """Damage it can still absorb."""
+    until: float
+
+
+@dataclass(slots=True)
+class Orb:
+    """A hero's orb. It sticks to a unit, flies somewhere, or rests where it landed."""
+
+    owner: int
+    pos: Vec2
+    leash: float
+    """If the owner gets this far from the resting orb, it flies back to them."""
+    return_speed: float
+    attached: int | None = None
+    """Unit it sticks to (moves with it)."""
+    flying_to: Vec2 | None = None
+    follow: int | None = None
+    """Unit it flies towards; it sticks to it on arrival."""
+    speed: float = 0.0
+    """Speed of the current flight."""
+
+
+@dataclass(slots=True)
+class LiveZone:
+    team: int
+    caster: int
+    center: Vec2
+    radius: float
+    until: float
+    next_at: float
+    interval: float
+    allies: tuple[Effect, ...]
+    enemies: tuple[Effect, ...]
+
+
+@dataclass(slots=True)
 class AttackModifier:
     """Extra effects for the next basic attack."""
 
@@ -86,6 +124,8 @@ class Unit:
     speed_changes: list[SpeedStatus] = field(default_factory=list[SpeedStatus])
     stunned_until: float = 0.0
     empowered: AttackModifier | None = None
+    shields: list[ShieldStatus] = field(default_factory=list[ShieldStatus])
+    orb: Orb | None = None
     damaged_by: dict[int, float] = field(default_factory=dict[int, float])
     """Unit id -> last time it hurt this unit (for assists)."""
 
@@ -100,6 +140,9 @@ class Unit:
 
     def stunned(self, now: float) -> bool:
         return now < self.stunned_until
+
+    def shield(self) -> float:
+        return sum(s.amount for s in self.shields)
 
 
 @dataclass(slots=True)
