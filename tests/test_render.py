@@ -2,15 +2,26 @@
 
 import math
 
+import numpy as np
 import pytest
 from helpers import make_map
 from pyglm import glm
 
 from moba_client.interpolation import ProjectileView, UnitView
 from moba_client.render.camera import Camera
-from moba_client.render.hero_model import DRAKE, HUMANOID, WalkAnimator, model_for, pose
+from moba_client.render.hero_model import (
+    DRAKE,
+    HUMANOID,
+    MODELS,
+    WRECKS,
+    WalkAnimator,
+    model_for,
+    pose,
+)
 from moba_client.render.props import build_props
 from moba_client.render.renderer import Decal, Rect, Renderer
+from moba_client.render.skins import PAINT, SKIN_TILES, TINT, build_skins, tile_index
+from moba_client.render.skins import TILE as SKIN_TILE
 from moba_client.render.textures import ATLAS_TILES, TILE, build_atlas
 from moba_client.render.ui_atlas import UiAtlas
 from moba_client.render.voxels import (
@@ -267,3 +278,21 @@ def test_renderer_draws_a_frame() -> None:
         assert renderer.ctx.error == "GL_NO_ERROR"
     finally:
         glfw.terminate()
+
+
+def test_skins_tint_or_paint_every_pixel() -> None:
+    atlas = build_skins()
+    assert atlas.shape == (SKIN_TILE, SKIN_TILE * len(SKIN_TILES), 4)
+    assert set(np.unique(atlas[:, :, 3])) <= {TINT, PAINT}
+    face = atlas[
+        :, SKIN_TILES["face_witch"] * SKIN_TILE : (SKIN_TILES["face_witch"] + 1) * SKIN_TILE
+    ]
+    assert (face[:, :, 3] == PAINT).sum() > 20  # eyes, fringe, lips are painted
+
+
+def test_every_model_part_uses_a_known_skin() -> None:
+    for parts in (*MODELS.values(), HUMANOID, *WRECKS.values()):
+        for part in parts:
+            for name in (part.texture, part.front):
+                assert not name or name in SKIN_TILES, name
+            assert tile_index(part.texture) >= -1

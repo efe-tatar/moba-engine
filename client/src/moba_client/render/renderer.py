@@ -27,6 +27,7 @@ from moba_client.render.hero_model import (
 from moba_client.render.postfx import PostFX
 from moba_client.render.props import Light, Props, build_props
 from moba_client.render.shadows import ShadowMap
+from moba_client.render.skins import TEXELS_PER_UNIT, build_skins, tile_index
 from moba_client.render.textures import build_atlas
 from moba_client.render.ui_atlas import UV, UiAtlas
 from moba_client.render.voxels import FACES, WATER_Y, BlockWorld, build_terrain
@@ -54,7 +55,7 @@ TEAM_COLORS = (
     (0.58, 0.24, 0.72), (0.26, 0.78, 0.90), (0.92, 0.30, 0.86),
 )  # fmt: skip
 MAX_INSTANCES = 64 * MAX_PARTS + 256
-INSTANCE_FLOATS = 20  # mat4 + rgba (a = emissive)
+INSTANCE_FLOATS = 22  # mat4 + rgba (a = emissive) + skin tiles (all faces, front)
 MAX_RECTS = 2048
 RECT_FLOATS = 13  # rect, uv, rgba, sweep
 PORTRAIT_SIZE = 128
@@ -150,8 +151,27 @@ def _cube_vertices() -> bytes:
     for normal, corners in FACES:
         for i in (0, 1, 2, 0, 2, 3):
             cx, cy, cz = corners[i]
-            data += (cx - 0.5, cy - 0.5, cz - 0.5, *normal)
+            data += (cx - 0.5, cy - 0.5, cz - 0.5, *normal, *_CUBE_UVS[i])
     return np.array(data, dtype=np.float32).tobytes()
+
+
+_CUBE_UVS = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+"""Texture corners of each face, in the order voxels.FACES lists its corners."""
+_PLAIN = struct.pack("2f", -1.0, -1.0)
+"""Skin tiles of a box with none (a plain colour)."""
+
+
+def _skins(part: Part) -> bytes:
+    return struct.pack("2f", tile_index(part.texture), tile_index(part.front))
+
+
+def _pixel_texture(ctx: moderngl.Context, image: np.ndarray) -> moderngl.Texture:
+    """A crisp pixel-art texture (image row 0 at the top)."""
+    flipped = image[::-1].copy()  # OpenGL textures start at the bottom row
+    texture = ctx.texture((flipped.shape[1], flipped.shape[0]), 4, flipped.tobytes())
+    texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
+    texture.repeat_x = texture.repeat_y = False
+    return texture
 
 
 class Renderer:
@@ -188,10 +208,10 @@ class Renderer:
         self.shadows = ShadowMap(ctx)
         self.post = PostFX(ctx, _shader)
 
-        atlas = build_atlas()[::-1].copy()  # OpenGL textures start at the bottom row
-        self._atlas = ctx.texture((atlas.shape[1], atlas.shape[0]), 4, atlas.tobytes())
-        self._atlas.filter = (moderngl.NEAREST, moderngl.NEAREST)  # crisp pixel art
-        self._atlas.repeat_x = self._atlas.repeat_y = False
+        self._atlas, self._skins = (
+            _pixel_texture(ctx, build_atlas()),
+            _pixel_texture(ctx, build_skins()),
+        )
 
         self._terrain_vao: moderngl.VertexArray | None = None
         self._terrain_shadow_vao: moderngl.VertexArray | None = None
@@ -204,7 +224,7 @@ class Renderer:
             ctx,
             self._outline_prog,
             [
-                (self._cube, "3f 12x", "in_pos"),
+                (self._cube, "3f 20x", "in_pos"),
                 (self._outlines, "16f 4f/i", "i_model", "i_color"),
             ],
         )
@@ -219,6 +239,11 @@ class Renderer:
         self._white: UV = (0.0, 0.0, 0.0, 0.0)
         self._portraits: dict[int, tuple[moderngl.Texture, moderngl.Framebuffer]] = {}
         self._portrait_keys: dict[tuple[str | None, int, bool], int] = {}
+
+    def _use_skins(self) -> None:
+        self._skins.use(3)
+        _write(self._unit_prog, "u_skins", struct.pack("i", 3))
+        _write(self._unit_prog, "u_texels_per_unit", struct.pack("f", TEXELS_PER_UNIT))
 
     def _ui_quads(self) -> tuple[moderngl.Buffer, moderngl.VertexArray]:
         """The instance buffer of UI rectangles and the VAO that draws them."""
@@ -243,14 +268,14 @@ class Renderer:
             self.ctx,
             self._unit_prog,
             [
-                (self._cube, "3f 3f", "in_pos", "in_normal"),
-                (instances, "16f 4f/i", "i_model", "i_color"),
+                (self._cube, "3f 3f 2f", "in_pos", "in_normal", "in_uv"),
+                (instances, "16f 4f 2f/i", "i_model", "i_color", "i_tiles"),
             ],
         )
         shadow = _vertex_array(
             self.ctx,
             self._shadow_unit_prog,
-            [(self._cube, "3f 12x", "in_pos"), (instances, "16f 16x/i", "i_model")],
+            [(self._cube, "3f 20x", "in_pos"), (instances, "16f 24x/i", "i_model")],
         )
         return lit, shadow
 
@@ -285,7 +310,7 @@ class Renderer:
         self._props = build_props(self.world, list(TEAM_COLORS))
         data = bytearray()
         for b in self._props.boxes:
-            data += b.matrix.to_bytes() + struct.pack("4f", *b.color, b.emissive)
+            data += b.matrix.to_bytes() + struct.pack("4f", *b.color, b.emissive) + _PLAIN
         if data:
             buffer = self.ctx.buffer(bytes(data))
             self._props_vao, self._props_shadow_vao = self._box_vaos(buffer)
@@ -411,6 +436,7 @@ class Renderer:
             _write(prog, "u_light_count", struct.pack("i", len(lights)))
             _write(prog, "u_light_pos", bytes(positions))
             _write(prog, "u_light_color", bytes(colors))
+        self._use_skins()
         _write(self._unit_prog, "u_emissive_boost", struct.pack("f", EMISSIVE_BOOST))
 
         if self._terrain_vao is not None:
@@ -536,6 +562,7 @@ class Renderer:
         ctx.disable(moderngl.BLEND)
         prog = self._unit_prog
         self.shadows.texture.use(1)
+        self._use_skins()
         _write(prog, "u_view_proj", view_proj.to_bytes())
         _write(prog, "u_eye", eye.to_bytes())
         _write(prog, "u_sun_dir", glm.normalize(glm.vec3(0.6, 0.9, 0.7)).to_bytes())
@@ -553,6 +580,7 @@ class Renderer:
         for part, matrix in zip(parts, pose(parts, base.x, base.z, 0.0, 0.0, base.y), strict=True):
             data += matrix.to_bytes()
             data += struct.pack("4f", *part_color(part, color), part_emissive(part))
+            data += _skins(part)
         return bytes(data)
 
     def _kind(self, u: UnitView) -> str | None:
@@ -585,7 +613,7 @@ class Renderer:
                     r, g, b = r + (1 - r) * flash, g + (1 - g) * flash, b + (1 - b) * flash
                 emissive = max(part_emissive(part), FLASH_EMISSIVE * flash)
                 data += matrix.to_bytes()
-                data += struct.pack("4f", r, g, b, emissive)
+                data += struct.pack("4f", r, g, b, emissive) + _skins(part)
                 count += 1
                 if rim is not None and part_emissive(part) == 0:  # glowing bits need none
                     rims += matrix.to_bytes() + rim
@@ -653,12 +681,12 @@ class Renderer:
             m = glm.translate(glm.vec3(p.pos.x, y, p.pos.y))
             if p.visual == Visual.HOOK:  # a hook does not spin: it points where it flies
                 data += glm.scale(m, glm.vec3(size, size * 0.5, size)).to_bytes()
-                data += struct.pack("4f", *color, 0.0)
+                data += struct.pack("4f", *color, 0.0) + _PLAIN
                 count += 1
                 continue
             m = glm.rotate(m, self._time * 9.0 + p.id, glm.normalize(glm.vec3(1.0, 1.0, 0.3)))
             data += glm.scale(m, glm.vec3(size)).to_bytes()
-            data += struct.pack("4f", *color, 1.0)
+            data += struct.pack("4f", *color, 1.0) + _PLAIN
             count += 1
         return count
 
@@ -684,7 +712,7 @@ class Renderer:
             m = glm.rotate(m, self._time * spin, glm.normalize(glm.vec3(0.3, 1.0, 0.2)))
             m = glm.rotate(m, math.pi / 4, glm.vec3(1.0, 0.0, 0.0))
             data += glm.scale(m, glm.vec3(size)).to_bytes()
-            data += struct.pack("4f", *color, 0.85)
+            data += struct.pack("4f", *color, 0.85) + _PLAIN
         return 2
 
     def _projectile_height(self, p: ProjectileView, owner: UnitView | None) -> float:
@@ -705,7 +733,7 @@ class Renderer:
         for i in range(1, links):
             p = glm.mix(start, stop, i / links)
             data += glm.scale(glm.translate(p), glm.vec3(0.08)).to_bytes()
-            data += struct.pack("4f", 0.35, 0.36, 0.40, 0.0)
+            data += struct.pack("4f", 0.35, 0.36, 0.40, 0.0) + _PLAIN
         return max(0, links - 1)
 
     def _stun_stars(self, data: bytearray, u: UnitView, y: float) -> int:
@@ -715,7 +743,7 @@ class Renderer:
             m = glm.translate(glm.vec3(x, y + STUN_HEIGHT, z))
             m = glm.rotate(m, self._time * 6.0, glm.vec3(0.0, 1.0, 0.0))
             data += glm.scale(m, glm.vec3(0.11)).to_bytes()
-            data += struct.pack("4f", 1.0, 0.9, 0.3, 1.0)
+            data += struct.pack("4f", 1.0, 0.9, 0.3, 1.0) + _PLAIN
         return STUN_STARS
 
     def _program(self, name: str, fragment: str | None = None) -> moderngl.Program:

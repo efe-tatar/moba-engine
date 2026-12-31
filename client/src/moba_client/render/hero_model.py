@@ -23,6 +23,10 @@ class Part:
     color: str
     """Colour role: a FIXED_COLORS key, or 'team', 'team_dark' or 'team_glow' (structures,
     and the fallback humanoid)."""
+    texture: str = ""
+    """Skin tiled over every face (render/skins.py); empty = a plain colour."""
+    front: str = ""
+    """Skin stretched once over the +x face (a face, a bodice front); empty = `texture`."""
 
 
 HUMANOID = (
@@ -72,27 +76,64 @@ ROBOT = (  # Hooker: heavy steam robot with a hook arm
 )
 
 
-SORCERESS = (  # Zalim Büşra: a sorceress in violet and gold, with a long black braid
-    Part((0.14, 0.30, 0.14), (0.0, 0.15, -0.08), 0.30, 1.0, "boots"),
-    Part((0.14, 0.30, 0.14), (0.0, 0.15, 0.08), 0.30, -1.0, "boots"),
-    Part((0.36, 0.34, 0.42), (0.0, 0.42, 0.0), 0.0, 0.0, "violet"),  # skirt
-    Part((0.40, 0.06, 0.46), (0.0, 0.27, 0.0), 0.0, 0.0, "gold"),  # hem
-    Part((0.22, 0.30, 0.30), (0.0, 0.72, 0.0), 0.0, 0.0, "violet_dark"),  # bodice
-    Part((0.24, 0.05, 0.32), (0.0, 0.59, 0.0), 0.0, 0.0, "gold"),  # belt
-    Part((0.26, 0.06, 0.40), (0.0, 0.88, 0.0), 0.0, 0.0, "gold"),  # collar
-    Part((0.12, 0.34, 0.10), (0.0, 0.70, -0.21), 0.86, -0.6, "violet"),
-    Part((0.12, 0.34, 0.10), (0.0, 0.70, 0.21), 0.86, 0.6, "violet"),
-    Part((0.10, 0.08, 0.10), (0.02, 0.50, -0.21), 0.86, -0.6, "light"),  # hands
-    Part((0.10, 0.08, 0.10), (0.02, 0.50, 0.21), 0.86, 0.6, "light"),
-    Part((0.28, 0.28, 0.28), (0.0, 1.05, 0.0), 0.0, 0.0, "light"),  # head
-    Part((0.18, 0.30, 0.32), (-0.07, 1.10, 0.0), 0.0, 0.0, "hair"),
-    Part((0.30, 0.08, 0.32), (0.0, 1.22, 0.0), 0.0, 0.0, "hair"),
-    Part((0.08, 0.36, 0.08), (-0.18, 0.84, 0.0), 0.0, 0.0, "hair"),  # braid
-    Part((0.06, 0.06, 0.06), (-0.18, 0.64, 0.0), 0.0, 0.0, "gold"),  # braid clasp
-    Part((0.04, 0.06, 0.24), (0.13, 1.24, 0.0), 0.0, 0.0, "gold"),  # circlet
-    Part((0.03, 0.05, 0.05), (0.135, 1.25, 0.0), 0.0, 0.0, "glow_violet"),  # its gem
-    Part((0.02, 0.05, 0.05), (0.145, 1.06, -0.06), 0.0, 0.0, "eyes"),
-    Part((0.02, 0.05, 0.05), (0.145, 1.06, 0.06), 0.0, 0.0, "eyes"),
+LEG_JOINT = 0.42
+ARM_JOINT = 0.86
+
+
+def _witch_side(side: int) -> tuple[Part, ...]:
+    """One arm and one leg of the witch (side -1 = left, 1 = right)."""
+    z = 0.23 * side
+    leg_z = 0.085 * side
+    leg = 1.0 * side * -1  # legs swing opposite to the arm on their side
+    arm = 0.6 * side
+    return (
+        Part((0.13, 0.36, 0.12), (0.0, 0.24, leg_z), LEG_JOINT, leg, "stockings", "stripes"),
+        Part((0.18, 0.10, 0.14), (0.02, 0.05, leg_z), LEG_JOINT, leg, "boots", "leather"),
+        Part((0.07, 0.05, 0.10), (0.13, 0.035, leg_z), LEG_JOINT, leg, "boots", "leather"),
+        Part((0.12, 0.26, 0.11), (0.0, 0.73, z), ARM_JOINT, arm, "robe", "cloth"),  # sleeve
+        Part((0.17, 0.11, 0.15), (0.0, 0.565, z), ARM_JOINT, arm, "robe_dark", "trim"),  # cuff
+        Part((0.09, 0.08, 0.09), (0.015, 0.48, z), ARM_JOINT, arm, "light"),  # hand
+        Part((0.03, 0.03, 0.03), (0.05, 0.47, z + 0.03 * side), ARM_JOINT, arm, "gold"),  # ring
+    )
+
+
+SORCERESS = (  # Zalim Büşra: a blonde witch in deep violet, with a tall bent hat and a high collar
+    *_witch_side(-1),
+    *_witch_side(1),
+    # Dress: a flared skirt in two tiers, a trimmed hem, a corseted bodice and a belt.
+    Part((0.42, 0.18, 0.48), (0.0, 0.27, 0.0), 0.0, 0.0, "robe", "cloth"),
+    Part((0.44, 0.045, 0.50), (0.0, 0.19, 0.0), 0.0, 0.0, "robe_dark", "trim"),
+    Part((0.34, 0.18, 0.40), (0.0, 0.45, 0.0), 0.0, 0.0, "robe", "cloth"),
+    Part((0.22, 0.30, 0.34), (0.0, 0.69, 0.0), 0.0, 0.0, "robe_dark", "cloth", "corset"),
+    Part((0.24, 0.055, 0.36), (0.0, 0.555, 0.0), 0.0, 0.0, "belt", "leather"),
+    Part((0.02, 0.06, 0.08), (0.125, 0.555, 0.0), 0.0, 0.0, "gold"),  # buckle
+    Part((0.03, 0.06, 0.06), (0.118, 0.80, 0.0), 0.0, 0.0, "glow_violet"),  # brooch
+    # Cape from the shoulders, and its tall collar standing up behind the head.
+    Part((0.05, 0.64, 0.42), (-0.135, 0.53, 0.0), 0.0, 0.0, "cape", "velvet"),
+    Part((0.06, 0.18, 0.48), (-0.15, 0.22, 0.0), 0.0, 0.0, "cape", "velvet"),
+    Part((0.04, 0.22, 0.44), (-0.12, 0.95, 0.0), 0.0, 0.0, "cape", "velvet"),
+    Part((0.16, 0.17, 0.04), (-0.04, 0.93, -0.215), 0.0, 0.0, "cape", "velvet"),
+    Part((0.16, 0.17, 0.04), (-0.04, 0.93, 0.215), 0.0, 0.0, "cape", "velvet"),
+    Part((0.20, 0.03, 0.40), (0.0, 0.855, 0.0), 0.0, 0.0, "gold", "trim"),  # shoulder chain
+    # A big head, its face painted on the front; long dark hair down the back and sides.
+    Part((0.32, 0.32, 0.32), (0.0, 1.03, 0.0), 0.0, 0.0, "light", "", "face_witch"),
+    # The hair wraps the head (top, sides, back), stopping just behind the face, so a thin
+    # frame of it shows around the face; it falls down the back, and two tresses over the
+    # shoulders.
+    Part((0.335, 0.35, 0.345), (-0.0125, 1.035, 0.0), 0.0, 0.0, "hair", "hair"),
+    Part((0.10, 0.46, 0.36), (-0.13, 0.95, 0.0), 0.0, 0.0, "hair", "hair"),
+    Part((0.06, 0.20, 0.06), (0.09, 0.80, -0.135), 0.0, 0.0, "hair", "hair"),
+    Part((0.06, 0.20, 0.06), (0.09, 0.80, 0.135), 0.0, 0.0, "hair", "hair"),
+    # The hat: a wide brim, a band with a buckle, and a cone that leans back and droops.
+    Part((0.56, 0.04, 0.56), (-0.01, 1.205, 0.0), 0.0, 0.0, "hat", "hat"),
+    Part((0.36, 0.06, 0.36), (-0.01, 1.255, 0.0), 0.0, 0.0, "robe", "trim"),
+    Part((0.02, 0.07, 0.09), (0.175, 1.255, 0.0), 0.0, 0.0, "gold"),
+    Part((0.32, 0.12, 0.32), (-0.02, 1.345, 0.0), 0.0, 0.0, "hat", "hat"),
+    Part((0.24, 0.12, 0.24), (-0.05, 1.465, 0.0), 0.0, 0.0, "hat", "hat"),
+    Part((0.17, 0.11, 0.17), (-0.09, 1.58, 0.0), 0.0, 0.0, "hat", "hat"),
+    Part((0.11, 0.09, 0.11), (-0.14, 1.675, 0.0), 0.0, 0.0, "hat", "hat"),
+    Part((0.11, 0.06, 0.07), (-0.22, 1.71, 0.0), 0.0, 0.0, "hat", "hat"),
+    Part((0.05, 0.05, 0.05), (-0.29, 1.69, 0.0), 0.0, 0.0, "glow_violet"),  # a charm on the tip
 )
 
 
@@ -175,11 +216,15 @@ FIXED_COLORS: dict[str, Color] = {
     "drake_dark": (0.66, 0.26, 0.11),
     "robot": (0.86, 0.70, 0.24),  # Hooker: mustard work robot
     "robot_dark": (0.52, 0.41, 0.16),
-    "violet": (0.50, 0.26, 0.72),  # Zalim Büşra
-    "violet_dark": (0.30, 0.15, 0.46),
+    "robe": (0.48, 0.26, 0.66),  # Zalim Büşra: deep violet, plum and gold
+    "robe_dark": (0.32, 0.16, 0.44),
+    "cape": (0.40, 0.17, 0.42),
+    "hat": (0.36, 0.24, 0.46),
+    "belt": (0.36, 0.24, 0.20),
+    "stockings": (0.78, 0.74, 0.80),
     "gold": (0.95, 0.76, 0.32),
-    "hair": (0.10, 0.08, 0.12),
-    "boots": (0.20, 0.13, 0.22),
+    "hair": (0.94, 0.78, 0.44),  # golden blonde: bright against the violet
+    "boots": (0.30, 0.20, 0.24),
     "glow_violet": (0.85, 0.45, 1.0),
 }
 
