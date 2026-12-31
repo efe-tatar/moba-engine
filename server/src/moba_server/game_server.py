@@ -35,6 +35,7 @@ from moba_shared.protocol import (
     Message,
     MoveOrder,
     PlayerInfo,
+    PowerupState,
     ProjectileState,
     ProtocolError,
     ResourceState,
@@ -43,6 +44,7 @@ from moba_shared.protocol import (
     ServerInfo,
     ServerQuery,
     Snapshot,
+    StatusState,
     StopOrder,
     UnitState,
     decode,
@@ -62,6 +64,8 @@ CLIENT_TIMEOUT = 5.0
 MAX_PLAYERS = 16
 MAX_NAME_LENGTH = 16
 RESPAWN_TIME = 5.0
+MAX_SHOWN_STATUSES = 8
+"""At most this many of your statuses are sent to your HUD."""
 """Seconds; will come from the game mode later."""
 EVENT_RESEND_TICKS = 10
 """Visual events are repeated in this many snapshots, in case some get lost."""
@@ -168,10 +172,22 @@ class GameServer:
             for e in self.sim.events
             if e.tick > self.sim.tick - EVENT_RESEND_TICKS
         )
+        kinds = self.data.powerup_ids
+        powerups = tuple(
+            PowerupState(p.id, kinds.index(p.kind), p.pos)
+            for p in self.sim.powerups
+            if self.sim.time >= p.ready_at
+        )
         for client in self.clients.values():
             snapshot = Snapshot(
-                self.sim.tick, client.last_order_seq, units, projectiles, events, self._me(client)
-            )  # every unit for now; filtered by fog of war later
+                self.sim.tick,
+                client.last_order_seq,
+                units,
+                projectiles,
+                events,
+                self._me(client),
+                powerups,
+            )  # fmt: skip  (every unit for now; filtered by fog of war later)
             out.append((_encode_snapshot(snapshot, minion_ids), client.addr))
         if self.sim.tick % SCOREBOARD_INTERVAL == 1 and self.clients:
             board = encode(self._scoreboard())
@@ -352,11 +368,15 @@ class GameServer:
         flags = 0
         if u.stunned(self.sim.time):
             flags |= UNIT_STUNNED
-        if any(s.multiplier < 1 for s in u.speed_changes):
+        speeds = [
+            m.multiplier * (1 + m.percent / 100) + m.flat
+            for s in u.statuses for m in s.definition.modifiers if m.stat == "move_speed"
+        ]  # fmt: skip
+        if any(v < 1 for v in speeds):
             flags |= UNIT_SLOWED
-        if any(s.multiplier > 1 for s in u.speed_changes):
+        if any(v > 1 for v in speeds):
             flags |= UNIT_HASTED
-        if u.empowered is not None:
+        if u.has_trigger("attack_hit"):
             flags |= UNIT_EMPOWERED
         return flags
 
@@ -374,7 +394,17 @@ class GameServer:
             if slot.ability in self.data.abilities
         )
         respawn_in = max(0.0, client.respawn_at - self.sim.time) if client.respawn_at else 0.0
-        return SelfState(abilities, respawn_in)
+        names = self.data.status_names
+        statuses = tuple(
+            StatusState(
+                names.index(s.definition.name),
+                max(0.0, s.until - self.sim.time),
+                s.definition.duration,
+            )
+            for s in unit.statuses
+            if s.definition.name in names
+        )[:MAX_SHOWN_STATUSES]
+        return SelfState(abilities, respawn_in, statuses)
 
 
 def _encode_snapshot(snapshot: Snapshot, minion_ids: frozenset[int] = frozenset()) -> bytes:

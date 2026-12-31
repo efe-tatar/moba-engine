@@ -9,7 +9,14 @@ from dataclasses import dataclass
 
 from moba_shared.constants import TICK_RATE
 from moba_shared.geometry import Vec2
-from moba_shared.protocol import EventState, ProjectileState, ResourceState, Snapshot, UnitState
+from moba_shared.protocol import (
+    EventState,
+    PowerupState,
+    ProjectileState,
+    ResourceState,
+    Snapshot,
+    UnitState,
+)
 
 DELAY_TICKS = 3.0
 """About 100 ms at 30 Hz: hides one or two lost or late snapshots."""
@@ -98,6 +105,11 @@ class SnapshotBuffer:
             _blend_projectile(old[p.id], p, alpha) if p.id in old else _projectile(p)
             for p in after.projectiles
         ]
+
+    def powerups(self) -> list[PowerupState]:
+        """Power-ups that are up at the display time (they never move, so no blending)."""
+        pair = self._bracket()
+        return list(pair[1].powerups) if pair is not None else []
 
     def events(self) -> list[tuple[EventState, float]]:
         """Visual events showing right now, with their age in seconds."""

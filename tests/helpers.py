@@ -1,6 +1,6 @@
 """Small helpers for tests: building maps, reading amounts from the game data."""
 
-from dataclasses import fields
+from dataclasses import fields, is_dataclass
 
 from moba_shared.game_data import AbilityDef
 from moba_shared.map_data import MapData, parse_map
@@ -29,4 +29,6 @@ def first_effect[E](ability: AbilityDef, kind: type[E]) -> E:
             value: object = getattr(effect, f.name)
             if isinstance(value, tuple):
                 todo.extend(value)  # pyright: ignore[reportUnknownArgumentType]
+            elif is_dataclass(value):  # a status inside an effect, a trigger inside a status
+                todo.append(value)
     raise LookupError(f"{ability.id} has no {kind.__name__}")

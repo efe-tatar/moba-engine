@@ -8,7 +8,7 @@ from helpers import first_effect, make_map
 
 from moba_shared.commands import CastCommand, MoveCommand
 from moba_shared.data_reader import DataError, Table
-from moba_shared.effects import Damage, Shield, Visual, Zone, parse_effect
+from moba_shared.effects import ApplyStatus, Damage, Visual, Zone, parse_effect
 from moba_shared.game_data import load_game_data
 from moba_shared.geometry import Vec2
 from moba_shared.simulation import Simulation
@@ -20,7 +20,7 @@ DUMMY = dataclasses.replace(DATA.heroes["yusuf"], health_regen=0.0)
 HP = DUMMY.health
 RIPPLE_DAMAGE = first_effect(DATA.abilities["zalim_busra_ripple"], Damage).amount
 IMPLOSION_DAMAGE = first_effect(DATA.abilities["zalim_busra_implosion"], Damage).amount
-SHIELD = first_effect(DATA.abilities["zalim_busra_guard"], Shield).amount
+SHIELD = first_effect(DATA.abilities["zalim_busra_guard"], ApplyStatus).status.shield
 OPEN = make_map(*["." * 30] * 14)
 FLING, RIPPLE, GUARD, IMPLOSION = range(4)
 

@@ -56,3 +56,24 @@ kind = "dummy"
 team = 1
 x = 14.5
 y = 7.0
+
+# One of each power-up along the bottom, to try them out.
+[[powerups]]
+kind = "health_pack"
+x = 8.0
+y = 14.0
+
+[[powerups]]
+kind = "haste"
+x = 11.0
+y = 14.0
+
+[[powerups]]
+kind = "fury"
+x = 13.0
+y = 14.0
+
+[[powerups]]
+kind = "leech"
+x = 16.0
+y = 14.0

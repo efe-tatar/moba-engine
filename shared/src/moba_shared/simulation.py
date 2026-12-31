@@ -4,6 +4,8 @@ It never reads the clock, does no I/O and uses no randomness of its own, so the 
 commands always give the same result. That makes it easy to test and to run on the server.
 """
 
+import math
+
 from moba_shared import combat, minions
 from moba_shared.commands import AttackCommand, CastCommand, Command, MoveCommand, StopCommand
 from moba_shared.constants import TICK_DT
@@ -15,6 +17,7 @@ from moba_shared.pathfinding import find_path
 from moba_shared.units import (
     AbilitySlot,
     EventKind,
+    LivePowerup,
     LiveProjectile,
     LiveZone,
     Orb,
@@ -48,6 +51,14 @@ class Simulation:
         """Minion waves started so far."""
         self.minion_queue: list[tuple[float, int, int]] = []
         """Minions still to come out of a wave: (time, team, lane index), soonest first."""
+        self.powerups: list[LivePowerup] = []
+        for spot in map_data.powerups:
+            powerup = data.powerups.get(spot.kind) if data is not None else None
+            if powerup is None:
+                raise ValueError(f"the map uses unknown power-up {spot.kind!r}")
+            self.powerups.append(
+                LivePowerup(self.new_id(), spot.kind, spot.pos, powerup.first_spawn)
+            )
 
     @property
     def time(self) -> float:
@@ -70,7 +81,7 @@ class Simulation:
     def spawn_hero(self, hero: HeroDef, team: int, pos: Vec2) -> Unit:
         unit = self.spawn_unit(team, pos, radius=hero.radius, speed=hero.move_speed)
         unit.hero = hero.id
-        unit.max_health = unit.health = hero.health
+        unit.base_max_health = unit.max_health = unit.health = hero.health
         unit.health_regen = hero.health_regen
         unit.attack = hero.attack
         unit.pools = [Pool(p.resource, p.start, p.max, p.regen, p.start) for p in hero.pools]
@@ -83,7 +94,7 @@ class Simulation:
         """A unit that never moves; it stands on obstacle cells, so no clearance check."""
         unit = Unit(self.new_id(), team, pos, radius=structure.radius, speed=0.0)
         unit.structure = structure.id
-        unit.max_health = unit.health = structure.health
+        unit.base_max_health = unit.max_health = unit.health = structure.health
         unit.attack = structure.attack
         self.units[unit.id] = unit
         return unit
@@ -92,7 +103,7 @@ class Simulation:
         """A training dummy: it stands where it is put, and comes back there."""
         unit = self.spawn_unit(team, pos, radius=dummy.radius, speed=0.0)
         unit.dummy = dummy.id
-        unit.max_health = unit.health = dummy.health
+        unit.base_max_health = unit.max_health = unit.health = dummy.health
         unit.home = pos
         return unit
 
@@ -100,7 +111,7 @@ class Simulation:
         """A lane soldier that walks `lane` (its points, in walking order)."""
         unit = self.spawn_unit(team, pos, radius=minion.radius, speed=minion.move_speed)
         unit.minion = minion.id
-        unit.max_health = unit.health = minion.health
+        unit.base_max_health = unit.max_health = unit.health = minion.health
         unit.attack = minion.attack
         unit.lane = lane
         return unit
@@ -177,6 +188,7 @@ class Simulation:
             if not unit.dead:
                 self._act(unit)
         minions.separate(self)
+        self._pick_up_powerups()
 
         for unit in list(self.units.values()):
             if unit.orb is not None and not unit.dead:
@@ -226,6 +238,33 @@ class Simulation:
                     unit.move_goal = None
             case CastCommand(slot=slot, target=target):
                 combat.cast(self, unit, slot, target)
+
+    def _pick_up_powerups(self) -> None:
+        """A living hero touching a power-up that is up takes it (the oldest hero, if two
+        arrive together): its effects run on that hero, and the spot waits to respawn."""
+        if self.data is None:
+            return
+        for spot in self.powerups:
+            if self.time < spot.ready_at:
+                continue
+            powerup = self.data.powerups[spot.kind]
+            taker = next(
+                (
+                    u for u in self.units.values()
+                    if u.hero is not None and not u.dead
+                    and u.pos.distance_to(spot.pos) <= powerup.radius + u.radius
+                ),
+                None,
+            )  # fmt: skip
+            if taker is None:
+                continue
+            spot.ready_at = self.time + powerup.respawn
+            self.emit(EventKind.BURST, Visual.PICKUP, spot.pos, 1.0, 0.0, math.tau, 0.5)
+            ctx = combat.CastContext(
+                taker.id, taker.team, taker.pos, taker.pos, Vec2.from_angle(taker.facing),
+                target=taker.id,
+            )  # fmt: skip
+            combat.run_effects(self, powerup.effects, ctx)
 
     def _pick_structure_target(self, unit: Unit) -> None:
         """Turrets keep shooting their target while it stays in range. A new target is an

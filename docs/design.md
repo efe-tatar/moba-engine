@@ -71,7 +71,7 @@ tests/
   - which game types the map supports (normal and/or arena)
 - The client adds railings along every walkable edge that drops into the void, tapers the underside of islands and hulls, and scatters sparkles in the abyss.
 - On a water map the client draws an animated pixel-art sea: waves in flat colour bands, foam around hulls and rocks, sun glints, and shadows and lantern light on the water. Hulls, rafts and rocks go down into the sea; planks (gangplanks) hang above it.
-- **Sky Bridge** (`sky_bridge`, the default map) is a two-team map: a fort at each end, a plank bridge with two turrets per team, an open stone plaza in the middle, and a docked ship you can walk onto from the plaza. One straight lane runs from fort to fort, a cell and a half beside the turrets; a wave of 6 knights leaves each fort at 10 s, then every 25 s.
+- **Sky Bridge** (`sky_bridge`, the default map) is a two-team map with power-ups: a fort at each end, a plank bridge with two turrets per team, an open stone plaza in the middle, and a docked ship you can walk onto from the plaza. One straight lane runs from fort to fort, a cell and a half beside the turrets; a wave of 6 knights leaves each fort at 10 s, then every 25 s.
 - **Shipyard** (`shipyard`) is a two-team water map with four ships moored in a ring. Each ship's bow is tied to the next ship's side by a gangplank, and a raft with a brazier sits in the middle, joined to every ship by a narrow plank. Teams spawn on opposite ships. The layout is the same under a quarter turn, so a four-team variant would also be fair.
 - **Ruins** (`ruins`) is a dense free-for-all arena: a ruined courtyard on a floating island, crowded with short walls and crate stacks that block sight, barrels to shoot over, and small pits. It has 8 spawns and is the same under a quarter turn, so no spawn is better than another.
 
@@ -95,7 +95,7 @@ tests/
 - The hero's data file fills the slots when the hero spawns. Items, power-ups and buffs can **replace what is in a slot at runtime**.
 - An ability is defined in data as a **combination of building blocks**: projectile, dash, area, damage, heal, apply buff/debuff, summon, and so on. Adding a new building block needs code. Adding a new ability normally does not.
 - **No levels and no XP.** All power comes from **items** (bought with gold) and **power-ups** (picked up in the world).
-- **Buffs:** effects with a duration that change stats or slots.
+- **Statuses** (buffs and debuffs) live on a unit for a while and change its stats, carry a shield, or wait for something to happen (a trigger). Abilities, power-ups and, later, items all give statuses. See [Statuses](#statuses) below.
 - **Quick cast:** pressing an ability key casts it immediately towards the cursor. Targeting indicators will come later; each ability already records its range and shape.
 - **Basic attacks:** right-clicking an enemy chases it until in range, then attacks at the hero's attack speed. Ranged attacks are projectiles that follow their target. Any move order cancels the attack.
 - **Damage:** one damage type for now.
@@ -114,17 +114,60 @@ Resources are generic. A **resource type** (`data/resources/*.toml`) has a name 
 | `zone` | An area that stays for `duration` (at the same places as `area`) and, every `interval`, runs `allies` effects on allies inside (the caster included) and `enemies` effects on enemies inside. Short status durations make them wear off soon after leaving. |
 | `orb_move` | Sends the caster's orb flying to the target point, where it stays. |
 | `orb_attach` | Sends the caster's orb to the ally nearest the target point (else to the caster), where it sticks; its `effects` run on that ally. |
-| `shield` | Absorbs `amount` damage before health does, for `duration`. Shows as a white segment on the health bar. |
+| `shield` | Short for a status with `shield = amount`: absorbs that much damage before health does, for `duration`. Shows as a white segment on the health bar. |
 | `dash` | Moves the caster in a straight line to the target point; walls and void stop it. |
 | `delay` | Waits, optionally shows a warning circle, then runs its effects. |
 | `damage` | Instant damage. |
 | `damage_over_time` | Total damage spread over a duration (burning...). |
 | `pull` | Drags the target to the caster's side, or with `toward = "center"` (inside an area) to the area's centre. The target can't act while being dragged, and its move order is cancelled. Walls stop a pull; the void does not. A unit that stops over the void is put on the nearest floor, so nobody falls off the map. |
-| `speed` | Multiplies movement speed for a while (`multiplier` above 1 is faster, below 1 is slower). |
+| `speed` | Short for a status with `modifiers = { move_speed = "x<multiplier>" }`, for `duration`. |
 | `stun` | The target can't move, attack or cast for a while. It keeps its orders and carries on afterwards. |
-| `empower_attack` | The next basic attack within `duration` also runs `effects` on its target. It can make the attack available right away (`reset`). |
+| `status` | Puts a status on the unit (see below). |
+| `heal` | Gives back `amount` health, up to the maximum. |
+| `restore` | Gives back `amount` of a `resource`, up to its maximum. |
+| `reset_attack` | Makes the next basic attack available right away. |
 
-**Who an effect applies to:** inside `on_hit` or `area`, effects hit the unit concerned. At the top level of an ability, status effects (`speed`, `stun`, `empower_attack`, `shield`) apply to the caster, and damage needs a target. Chains such as "fast, then slow" use `delay`.
+**Who an effect applies to:** inside `on_hit` or `area`, effects hit the unit concerned. At the top level of an ability, `stun`, `status`, `heal`, `restore` and `reset_attack` apply to the caster, and damage needs a target. Chains such as "fast, then slow" use `delay`. Structures ignore stuns and statuses from enemies.
+
+### Statuses
+
+```toml
+[[effects]]
+type = "status"
+id = "haste"            # optional: the same id is the same status, wherever it comes from
+name = "Haste"          # optional: shown above your ability panel while you have it
+duration = 10           # leave out: until removed
+stacking = "refresh"    # default; "stack" adds a copy each time
+modifiers = { move_speed = "+40%", max_health = "+100", damage_taken = "x0.8" }
+shield = 0              # damage it soaks up before health
+
+  [effects.trigger]     # optional
+  when = "attack_hit"   # attack_hit, ability_hit, damaged, kill, cast
+  charges = 1           # 0 or left out: every time, until the status ends
+  on = "other"          # "other" (the unit hit, the attacker, the one killed) or "self"
+    [[effects.trigger.effects]]
+    type = "damage"
+    amount = 50
+```
+
+- **Stats** a status can change: `move_speed`, `attack_damage`, `attack_speed`, `attack_range`, `max_health`, `health_regen`, `damage_dealt` and `damage_taken`. Each stat is worked out when it is used: (base + every flat) × (1 + every percent) × every multiplier. `attack_speed`, `damage_dealt` and `damage_taken` start at 1. Nothing is stored, so a status ending needs no undoing. Raising max health adds the same health; lowering it only caps health.
+- **Applying a status again** restarts it: its time, shield and charges. A status without an `id` counts as the same as any other from the same piece of data, so a zone ticking a slow never stacks it. `stacking = "stack"` adds a copy instead.
+- **Triggers** run their effects as the unit holding the status, at the moment the event happens. Effects run by a trigger never fire triggers themselves, so procs can't chain. The holder gets the credit.
+- **Damage** always goes through the same steps: the attacker's `damage_dealt`, the target's `damage_taken`, shields (oldest first), health. Then triggers fire: the target's `damaged`, the attacker's `attack_hit` or `ability_hit`, and `kill` if it died. Burns fire `damaged` only.
+- Power Punch is a status whose trigger waits for the next `attack_hit`, with 1 charge. Overdrive is two statuses, the second one delayed.
+
+### Power-ups
+
+A power-up (`data/powerups/*.toml`) lies on the map until a living hero walks over it. Its `effects` then run on that hero, and it comes back `respawn` seconds later. It first appears `first_spawn` seconds into the game (default 0). Maps place them with `[[powerups]]` (kind, x, y). They are drawn as a gem in their `color`, turning above a small stone with a glow around it.
+
+| Power-up | Effect | Back after | First at |
+|---|---|---|---|
+| Health Pack | heal 150, then +20 health regen for 5 s | 35 s | start |
+| Haste | +40% move speed for 10 s | 60 s | start |
+| Leech | every basic attack that lands heals 25, for 20 s | 75 s | 30 s |
+| Fury | +25% damage dealt and +30% attack speed for 20 s | 90 s | 60 s |
+
+The Sky Bridge has a Health Pack and Haste at the two ends of the plaza and Fury on the ship's deck. The Training map has one of each.
 
 Data files are checked strictly: unknown keys, wrong types and references to missing abilities or resources are errors that name the file and the place.
 

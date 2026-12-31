@@ -269,6 +269,13 @@ class GameClient:
         decals += hud.status_decals(self._units)
         decals += hud.event_decals(snapshots.events())
 
+        self.renderer.powerups = []
+        for pu in snapshots.powerups():
+            powerup = conn.data.powerups.get(conn.data.powerup_ids[pu.kind])
+            if powerup is not None:
+                r, g, b, _ = hud.hex_color(powerup.color)
+                self.renderer.powerups.append((pu.pos, (r, g, b)))
+                decals.append(Decal(pu.pos.x, pu.pos.y, 0.55, (r, g, b), 0.5, 0.08, 0.3))
         self.renderer.draw(self.camera, self._units, snapshots.projectiles(), decals, dt)
         self._draw_hud(conn)
         if now - self._last_title >= TITLE_INTERVAL:

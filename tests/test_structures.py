@@ -154,7 +154,7 @@ def test_turrets_cannot_be_stunned_pulled_or_slowed() -> None:
     assert turret.pos == TURRET_POS
     assert turret.health < TURRET.health  # the hook still hurts
     assert not turret.stunned(sim.time)
-    assert not turret.speed_changes
+    assert not turret.statuses
 
 
 # --- server -----------------------------------------------------------------------------

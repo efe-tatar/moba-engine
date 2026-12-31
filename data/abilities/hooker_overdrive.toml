@@ -6,15 +6,17 @@ cost = { mana = 60 }
 targeting = "self"
 
 [[effects]]
-type = "speed"
-multiplier = 1.6
+type = "status"
+name = "Overdrive"
 duration = 4
+modifiers = { move_speed = "x1.6" }
 
 [[effects]]
 type = "delay"
 seconds = 4
 
   [[effects.effects]]
-  type = "speed"
-  multiplier = 0.7
+  type = "status"
+  name = "Overheated"
   duration = 1.5
+  modifiers = { move_speed = "x0.7" }

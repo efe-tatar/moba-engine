@@ -1,0 +1,15 @@
+# Heals at once, and a little more over a few seconds.
+name = "Health Pack"
+color = "#6fe07a"
+respawn = 35
+
+[[effects]]
+type = "heal"
+amount = 150
+
+[[effects]]
+type = "status"
+id = "mending"
+name = "Mending"
+duration = 5
+modifiers = { health_regen = "+20" }

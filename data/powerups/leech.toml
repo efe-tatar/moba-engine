@@ -1,0 +1,19 @@
+# Every basic attack that lands heals you a little.
+name = "Leech"
+color = "#c67bff"
+respawn = 75
+first_spawn = 30
+
+[[effects]]
+type = "status"
+id = "leech"
+name = "Leech"
+duration = 20
+
+  [effects.trigger]
+  when = "attack_hit"       # no charges: every hit, until the status ends
+  on = "self"               # the heal is for the one holding Leech, not the one hit
+
+    [[effects.trigger.effects]]
+    type = "heal"
+    amount = 25

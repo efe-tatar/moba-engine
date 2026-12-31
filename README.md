@@ -20,8 +20,8 @@ In the client, type your name, pick a hero and double-click the server in the li
 If it isn't listed, type its address and press Join. The host's firewall must allow
 UDP port 27015.
 
-To try heroes out on training dummies (one ally, one enemy), host the Training map:
-`uv run moba-server --map training`.
+To try heroes out on training dummies (one ally, one enemy) and all four power-ups,
+host the Training map: `uv run moba-server --map training`.
 
 ## Controls
 
@@ -55,4 +55,5 @@ Left and Right change the subject, Up and Down the category, 1-6 the animation, 
 Space pauses. The help at the bottom of the window lists the rest.
 
 The design is described in [docs/design.md](docs/design.md), and how the code is
-put together in [docs/architecture.md](docs/architecture.md).
+put together in [docs/architecture.md](docs/architecture.md). Statuses, triggers and
+power-ups have their own page: [docs/statuses.md](docs/statuses.md).

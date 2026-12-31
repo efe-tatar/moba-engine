@@ -1,0 +1,11 @@
+# A burst of speed for chasing, escaping or getting back to lane.
+name = "Haste"
+color = "#5fd4ff"
+respawn = 60
+
+[[effects]]
+type = "status"
+id = "haste"
+name = "Haste"
+duration = 10
+modifiers = { move_speed = "+40%" }

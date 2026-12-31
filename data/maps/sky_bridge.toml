@@ -218,3 +218,19 @@ kind = "knight"
 first_wave = 10.0
 every = 25.0
 per_wave = 6
+
+# Power-ups: healing and speed at the two ends of the plaza, Fury on the ship's deck.
+[[powerups]]
+kind = "health_pack"
+x = 32.0
+y = 12.5
+
+[[powerups]]
+kind = "haste"
+x = 32.0
+y = 23.0
+
+[[powerups]]
+kind = "fury"
+x = 32.0
+y = 5.5

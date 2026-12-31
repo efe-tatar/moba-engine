@@ -123,7 +123,7 @@ def test_power_punch_empowers_one_attack() -> None:
     run_for(sim, 0.4)
     assert target.health == HP - JAB - PUNCHED
     assert target.stunned(sim.time)
-    assert hooker.empowered is None  # used up
+    assert not hooker.has_trigger("attack_hit")  # used up
     run_for(sim, 1.2)
     assert target.health == HP - JAB - PUNCHED - JAB  # the next punch is a normal one
 
@@ -132,7 +132,7 @@ def test_power_punch_expires() -> None:
     sim, hooker, _ = setup()
     sim.submit(CastCommand(hooker.id, PUNCH, hooker.pos))
     run_for(sim, 5.1)
-    assert hooker.empowered is None
+    assert not hooker.has_trigger("attack_hit")
 
 
 def test_stunned_units_cannot_move_attack_or_cast() -> None:
@@ -167,7 +167,7 @@ def test_death_clears_statuses() -> None:
     sim.submit(CastCommand(hooker.id, SHOCKWAVE, hooker.pos))
     sim.step()
     assert target.dead
-    assert not target.speed_changes
+    assert not target.statuses
 
 
 def test_attacks_and_casts_are_counted_for_the_client_to_animate() -> None:

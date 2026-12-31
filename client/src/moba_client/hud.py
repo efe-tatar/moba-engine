@@ -73,12 +73,14 @@ EVENT_COLORS: dict[int, tuple[float, float, float]] = {
     Visual.ORB_PULSE: (0.80, 0.50, 1.0),
     Visual.ORB_ZONE: (0.70, 0.55, 1.0),
     Visual.ORB_COLLAPSE: (0.90, 0.32, 1.0),
+    Visual.PICKUP: (1.0, 0.92, 0.6),
 }
 GLOWING_EVENTS: dict[int, float] = {
     Visual.FLAME: 2.2,
     Visual.EMBER: 2.6,
     Visual.ORB_PULSE: 1.8,
     Visual.ORB_COLLAPSE: 2.4,
+    Visual.PICKUP: 2.0,
 }
 """Event decals that glow (bloom), and how much."""
 STATUS_RINGS: tuple[tuple[int, float, tuple[float, float, float]], ...] = (
@@ -412,8 +414,31 @@ def bottom_panel(p: Painter, hud: HudInput, my_unit: UnitView | None) -> None:
             res = data.resources[data.resource_ids[r.resource]]
             p.bar(ax, by + 20 * unit, abilities_w, 11 * unit, r.value / max(1, r.max),
                   hex_color(res.color), f"{r.value} / {r.max}")  # fmt: skip
+    _status_row(p, hud, x0, y0 - 8 * unit)
     if hovered is not None:
         _tooltip(p, hud, hovered, ax + hovered * (slot + gap) + slot / 2, y0 - 14 * unit)
+
+
+def _status_row(p: Painter, hud: HudInput, x: float, bottom: float) -> None:
+    """Your named buffs and debuffs, just above the panel: name, and a bar of time left."""
+    me = hud.me
+    if me is None or not me.statuses:
+        return
+    unit, big, _ = _scale(hud)
+    names = hud.data.status_names
+    h = 30 * unit
+    for st in me.statuses:
+        if not 0 <= st.name < len(names):
+            continue
+        name = names[st.name]
+        w = font.text_width(name, big) + 20 * unit
+        y = bottom - h
+        p.rect(x, y, w, h, PANEL)
+        p.rect(x, y, w, 2 * unit, TRIM)
+        if math.isfinite(st.total) and st.total > 0:
+            p.rect(x, y + h - 3 * unit, w * min(1.0, st.left / st.total), 3 * unit, TEXT)
+        p.text(name, x + 10 * unit, y + (h - font.GLYPH_HEIGHT * big) / 2 - unit, big)
+        x += w + 6 * unit
 
 
 def _ability_slot(

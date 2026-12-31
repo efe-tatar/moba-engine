@@ -86,18 +86,18 @@ flowchart TB
 
 | Module | What it does |
 |---|---|
-| `constants` | Values both sides must agree on: protocol version (8), tick rate (30 Hz), default port (27015). |
+| `constants` | Values both sides must agree on: protocol version (9), tick rate (30 Hz), default port (27015). |
 | `geometry` | `Vec2` and 2D math on the ground plane. |
 | `grid` | The flat cell grid all game logic runs on: floor, wall, void, obstacle. Collision tests for circles. Height does not exist here. |
 | `data_reader` | Strict TOML reading: unknown keys and wrong types are errors that say where they are. |
-| `effects` | Ability building blocks (`damage`, `projectile`, `area`, `dash`, `pull`, `orb_move`, `zone`, `shield`...) parsed from data. |
-| `game_data` | Loads `data/`: heroes, abilities, resources, structures, dummies, minions. One `GameData` object. |
-| `map_data` | Loads `data/maps/`: layout, spawns, structures, lanes and minion waves, and the visual layers (heights, materials, decor, `void` look) that only the client reads. |
+| `effects` | Ability building blocks (`damage`, `projectile`, `area`, `dash`, `pull`, `orb_move`, `zone`, `status`, `heal`...) parsed from data, and statuses: stat modifiers, shields, triggers. |
+| `game_data` | Loads `data/`: heroes, abilities, resources, structures, dummies, minions, power-ups. One `GameData` object. |
+| `map_data` | Loads `data/maps/`: layout, spawns, structures, lanes and minion waves, power-up spots, and the visual layers (heights, materials, decor, `void` look) that only the client reads. |
 | `units` | What lives in the simulation: `Unit` (heroes, structures, dummies, minions), projectiles, orbs, zones, statuses, `Action`, visual events. |
 | `commands` | Orders given to units (move, stop, attack, cast). |
 | `pathfinding` | A* on the grid, then smoothing into straight lines. |
 | `minions` | Minion waves and minds: spawning in rows, walking lanes, picking and dropping targets, calls for help, crowding. |
-| `combat` | The rules: casting, effects, attacks, projectiles, pulls, orbs, zones, damage and shields. |
+| `combat` | The rules: casting, effects, attacks, projectiles, pulls, orbs, zones, statuses and their triggers, and the one damage pipeline. |
 | `simulation` | Advances the world one fixed tick at a time. Deterministic: no clock, no I/O, no randomness of its own. |
 | `protocol` | Every network message and its binary encoding. |
 
@@ -120,7 +120,7 @@ flowchart TB
 | `discovery` | Finds servers on the LAN (broadcast query, list of answers with ping). |
 | `connection` | The socket, plus loading the server's map. |
 | `session` | The client's side of the protocol with no sockets: handshake, reliable orders, received snapshots. |
-| `interpolation` | Keeps recent snapshots and shows the world about 100 ms in the past, blending between two snapshots so movement is smooth. Produces `UnitView` and `ProjectileView`. |
+| `interpolation` | Keeps recent snapshots and shows the world about 100 ms in the past, blending between two snapshots so movement is smooth. Produces `UnitView` and `ProjectileView`, and passes on the power-ups that are up. |
 | `input` | Key bindings by physical key position (QWER is AZER on AZERTY). |
 | `feedback` | Hit flashes, floating numbers and health trails, worked out from health changes. |
 | `hud` | Everything drawn over the world (bars, ability panel, scoreboard, kill feed, ground decals), as a list of quads. No OpenGL, so it is tested. |
@@ -156,6 +156,7 @@ flowchart LR
     H[heroes/*.toml] --> GD
     S[structures/*.toml] --> GD
     N[minions/*.toml] --> GD
+    P[powerups/*.toml] --> GD
     GD[GameData] --> SIM[Simulation]
     M[maps/*.toml] --> MD[MapData]
     MD --> SIM
@@ -166,7 +167,7 @@ flowchart LR
 - Content lives in TOML files. A hero lists its stats, resource, basic attack and four abilities; an ability lists its cost, cooldown, targeting and **effects**, which can nest (a projectile's `on_hit` effects, a `delay`'s effects).
 - The server and every client load the same `data/` folder. When a client joins, the server sends a hash of the whole folder, and a client with different data refuses to play.
 - A map has two halves: the **layout** (what the game logic uses: `.` floor, `#` wall, `~` void, `o` obstacle) and the **visual layers** (heights, materials, decor, sky or water), which only the client reads. Height is visual only; the game is flat.
-- `items/`, `modes/` and `powerups/` are empty for now.
+- `items/` and `modes/` are empty for now.
 
 ## 4. Network
 
@@ -181,7 +182,7 @@ sequenceDiagram
     S-->>C: ConnectAccept (player id, unit id, map id, data hash, tick rate) or ConnectReject
     loop while playing
         C->>S: ClientInput (orders not yet confirmed), up to 30 per second, at once for a new order
-        S-->>C: Snapshot every tick, 30 per second (units, projectiles, events, my abilities, last order seen)
+        S-->>C: Snapshot every tick, 30 per second (units, projectiles, events, power-ups that are up, my abilities and named statuses, last order seen)
     end
     S-->>C: Scoreboard (when it changes)
     C->>S: Disconnect
@@ -200,13 +201,18 @@ flowchart TB
     B --> B1[handshakes, discovery replies]
     B --> B2[orders -> commands for the player's hero]
     B2 --> C[Simulation.step, 1/30 s]
-    C --> C1[apply commands]
-    C1 --> C2[scheduled effects: delays]
-    C2 --> C3[each unit: statuses, dash or pull, cast windup, attack, move along path]
-    C3 --> C4[projectiles, orbs, zones]
+    C --> C1[apply commands: casts run now]
+    C1 --> C1b[minion waves]
+    C1b --> C1c[each unit's statuses: regen, burns, expiry]
+    C1c --> C2[scheduled effects: delays]
+    C2 --> C3[each unit: dash or pull, stun, think, attack, move along path]
+    C3 --> C3b[minions push apart, heroes take power-ups]
+    C3b --> C4[orbs, zones, projectiles]
     C4 --> D[GameServer: deaths, kills and assists, respawns, timeouts]
     D --> E[build one snapshot per player and send it]
 ```
+
+Triggers have no stage of their own: they fire inside whichever stage the hit, cast or kill happens in, before the next unit acts. [statuses.md](statuses.md) covers statuses, triggers, the damage pipeline and power-ups in detail.
 
 The simulation is deterministic and knows nothing about players or sockets. `GameServer` adds the rules around it (who controls which hero, teams, spawns, scores) and the network.
 
@@ -216,7 +222,7 @@ The simulation is deterministic and knows nothing about players or sockets. `Gam
 flowchart TB
     A[glfw: poll input] --> B[game: menu, camera, orders]
     B --> C[connection/session: send orders, read snapshots]
-    C --> D[interpolation: units and projectiles 100 ms in the past]
+    C --> D[interpolation: units and projectiles 100 ms in the past, power-ups]
     D --> E[feedback: hits and heals from health changes]
     D --> F[renderer.draw]
     E --> G

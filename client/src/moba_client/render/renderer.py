@@ -87,6 +87,10 @@ ORB_HEIGHT = 1.05
 ORB_ORBIT = 0.6
 """Radius of the circle an orb draws around the unit holding it."""
 ORB_LIGHT = ((1.6, 0.8, 2.4), 3.5)
+POWERUP_HEIGHT = 0.75
+"""Power-up gems float this high, bobbing a little."""
+POWERUP_LIGHT = 1.2
+"""How bright a power-up lights the ground around it (times its colour)."""
 ORB_VISUALS = frozenset({Visual.ORB, Visual.ORB_HELD})
 CRYSTAL_LIGHT = 3.2
 """Strength of the light a structure's team crystal casts."""
@@ -195,6 +199,8 @@ class Renderer:
         self.highlight: tuple[int, tuple[float, float, float]] | None = None
         """(unit id, sRGB colour): the unit under the cursor, drawn with a rim of that colour."""
         self.flash: dict[int, float] = {}
+        self.powerups: list[tuple[Vec2, tuple[float, float, float]]] = []
+        """Power-ups that are up, with their colour: set by the game every frame."""
         """Unit id -> 0..1: how white it is drawn (just took a hit)."""
         self.frames: dict[int, Frame] = {}
         """Unit id -> an animation frame drawn instead of its walk (render/animation.py)."""
@@ -383,6 +389,9 @@ class Renderer:
             if p.visual in ORB_VISUALS:
                 x, y, z = self._orb_spot(p, units)
                 lights.append(Light((x, y, z), *ORB_LIGHT))
+        for pos, color in self.powerups:
+            glow = (color[0] * POWERUP_LIGHT, color[1] * POWERUP_LIGHT, color[2] * POWERUP_LIGHT)
+            lights.append(Light(self._powerup_spot(pos), glow, 3.0))
         for u in units:
             if not u.dead and self._kind(u) in self.structure_kinds:
                 c = team_color(u.team)
@@ -626,6 +635,9 @@ class Renderer:
             if u.flags & UNIT_STUNNED:
                 count += self._stun_stars(data, u, y)
         count = self._fill_projectiles(data, count, units, projectiles)
+        for pos, color in self.powerups:
+            if count + 3 <= MAX_INSTANCES:
+                count += self._powerup(data, pos, color)
         if count:
             self._instances.write(bytes(data))
         if rim_count:
@@ -715,6 +727,27 @@ class Renderer:
             z = p.pos.y + math.sin(angle) * ORB_ORBIT
             return x, self.unit_height(holder.id, holder.pos) + ORB_HEIGHT + bob, z
         return p.pos.x, self.ground_height(p.pos.x, p.pos.y) + ORB_HEIGHT + bob, p.pos.y
+
+    def _powerup_spot(self, pos: Vec2) -> tuple[float, float, float]:
+        bob = 0.08 * math.sin(self._time * 2.2 + pos.x * 1.7 + pos.y)
+        return pos.x, self.ground_height(pos.x, pos.y) + POWERUP_HEIGHT + bob, pos.y
+
+    def _powerup(self, data: bytearray, pos: Vec2, color: tuple[float, float, float]) -> int:
+        """A power-up: a glowing gem turning above a small stone, in its own colour."""
+        x, y, z = self._powerup_spot(pos)
+        light = tuple(c + (1 - c) * 0.55 for c in color)
+        for size, tint, spin, glow in ((0.24, color, 1.0, 0.3), (0.13, light, -1.6, 0.6)):
+            m = glm.translate(glm.vec3(x, y, z))
+            m = glm.rotate(m, self._time * spin, glm.vec3(0.0, 1.0, 0.0))
+            m = glm.rotate(m, math.atan(math.sqrt(0.5)), glm.vec3(1.0, 0.0, 0.0))
+            m = glm.rotate(m, math.pi / 4, glm.vec3(0.0, 0.0, 1.0))
+            data += glm.scale(m, glm.vec3(size)).to_bytes()
+            data += struct.pack("4f", *tint, glow) + _PLAIN
+        ground = self.ground_height(pos.x, pos.y)
+        stone = glm.translate(glm.vec3(x, ground + 0.06, z))
+        data += glm.scale(stone, glm.vec3(0.36, 0.12, 0.36)).to_bytes()
+        data += struct.pack("4f", 0.55, 0.53, 0.5, 0.0) + _PLAIN
+        return 3
 
     def _orb(self, data: bytearray, p: ProjectileView, units: list[UnitView]) -> int:
         """A glowing orb: two turning cubes make a little star."""

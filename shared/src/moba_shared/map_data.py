@@ -38,6 +38,11 @@ Format:
     every = 25.0        # seconds between waves
     per_wave = 6
 
+    [[powerups]]        # any map: a power-up lies here, and comes back after it is taken
+    kind = "haste"      # id of a file in data/powerups
+    x = 2.5
+    y = 0.5
+
 Layout characters: `.` floor, `#` wall, `~` void, `o` obstacle. Row 0 is y = 0. Nobody can
 walk on the void; projectiles fly over it, and pulls drag units across it when they land on
 floor. Whether it is a sky abyss or the sea changes only how it looks.
@@ -156,6 +161,7 @@ class MapData:
     lanes: tuple[tuple[Vec2, ...], ...] = ()
     """Each lane's waypoints, from team 0's end to team 1's."""
     waves: MinionWaves | None = None
+    powerups: tuple["PowerupSpot", ...] = ()
 
 
 def load_map(path: Path) -> MapData:
@@ -194,9 +200,10 @@ def parse_map(text: str) -> MapData:
     content_hash = hashlib.sha256(normalized).hexdigest()[:16]
     lanes = tuple(_lane(t, grid, teams) for t in _tables(doc, "lanes"))
     waves = _waves(doc, lanes)
+    powerups = tuple(_powerup_spot(t, grid) for t in _tables(doc, "powerups"))
     return MapData(
         name, tuple(modes), grid, spawns, content_hash, teams, structures, dummies, look,
-        lanes, waves,
+        lanes, waves, powerups,
     )  # fmt: skip
 
 
@@ -323,6 +330,24 @@ def _placement(table: dict[str, Any], teams: int, what: str) -> Placement:
     _check_team(team, teams, what)
     assert isinstance(team, int)
     return Placement(kind, team, _position(table, what))
+
+
+@dataclass(frozen=True, slots=True)
+class PowerupSpot:
+    """Where a power-up of some kind lies when it is up."""
+
+    kind: str
+    pos: Vec2
+
+
+def _powerup_spot(table: dict[str, Any], grid: Grid) -> PowerupSpot:
+    kind = table.get("kind")
+    if not isinstance(kind, str) or not _MAP_ID.fullmatch(kind):
+        raise MapError("each power-up needs a 'kind' (a power-up id)")
+    pos = _position(table, "power-up")
+    if not grid.circle_clear(pos, 0.3):
+        raise MapError(f"power-up at ({pos.x}, {pos.y}) is not on open floor")
+    return PowerupSpot(kind, pos)
 
 
 def _position(table: dict[str, Any], what: str) -> Vec2:

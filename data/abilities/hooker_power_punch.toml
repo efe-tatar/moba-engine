@@ -6,13 +6,21 @@ cost = { mana = 30 }
 targeting = "self"
 
 [[effects]]
-type = "empower_attack"
+type = "reset_attack"
+
+[[effects]]
+type = "status"
+name = "Power Punch"
 duration = 5
 
-  [[effects.effects]]
-  type = "damage"
-  amount = 50
+  [effects.trigger]
+  when = "attack_hit"
+  charges = 1               # used up by the next punch that lands
 
-  [[effects.effects]]
-  type = "stun"
-  duration = 0.75
+    [[effects.trigger.effects]]
+    type = "damage"
+    amount = 50
+
+    [[effects.trigger.effects]]
+    type = "stun"
+    duration = 0.75

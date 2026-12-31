@@ -14,12 +14,12 @@ The id of each thing is its file name. Server and client must load identical dat
 import hashlib
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Literal
 
 from moba_shared.data_reader import DataError, Table
-from moba_shared.effects import Effect, Visual, parse_effects, parse_visual
+from moba_shared.effects import Effect, Restore, StatusDef, Visual, parse_effects, parse_visual
 
 _ID = re.compile(r"[a-z0-9_]{1,64}")
 _COLOR = re.compile(r"#[0-9a-fA-F]{6}")
@@ -121,6 +121,24 @@ class DummyDef:
 
 
 @dataclass(frozen=True, slots=True)
+class PowerupDef:
+    """Something lying on the map that a hero takes by walking over it."""
+
+    id: str
+    name: str
+    color: str
+    """How the client draws it, like "#6fd3ff"."""
+    radius: float
+    """A hero this close (plus its own radius) takes it."""
+    respawn: float
+    """Seconds before it comes back once taken."""
+    first_spawn: float
+    """Seconds after the start before it first appears."""
+    effects: tuple[Effect, ...]
+    """Run on the hero who takes it, as if that hero cast them on itself."""
+
+
+@dataclass(frozen=True, slots=True)
 class MinionDef:
     """A lane soldier: it walks its lane and fights whatever it meets on the way."""
 
@@ -145,12 +163,16 @@ class GameData:
     structures: dict[str, StructureDef] = field(default_factory=dict[str, StructureDef])
     dummies: dict[str, DummyDef] = field(default_factory=dict[str, DummyDef])
     minions: dict[str, MinionDef] = field(default_factory=dict[str, MinionDef])
+    powerups: dict[str, PowerupDef] = field(default_factory=dict[str, PowerupDef])
     # Stable numbering, used to refer to things in network messages.
     resource_ids: tuple[str, ...] = field(init=False)
     ability_ids: tuple[str, ...] = field(init=False)
     hero_ids: tuple[str, ...] = field(init=False)
     unit_kinds: tuple[str, ...] = field(init=False)
     """Every hero id, then every structure, dummy and minion id: what a unit can be."""
+    powerup_ids: tuple[str, ...] = field(init=False)
+    status_names: tuple[str, ...] = field(init=False)
+    """Every named status in abilities and power-ups (shown to the player who has it)."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "resource_ids", tuple(sorted(self.resources)))
@@ -163,6 +185,29 @@ class GameData:
             *sorted(self.minions),
         )
         object.__setattr__(self, "unit_kinds", kinds)
+        object.__setattr__(self, "powerup_ids", tuple(sorted(self.powerups)))
+        everything = [e for a in self.abilities.values() for e in a.effects]
+        everything += [e for p in self.powerups.values() for e in p.effects]
+        names = {s.name for s in _inner(everything, StatusDef) if s.name}
+        object.__setattr__(self, "status_names", tuple(sorted(names)))
+
+
+def _inner[T](effects: list[Effect], kind: type[T]) -> list[T]:
+    """Everything of a kind in effect trees, nested ones included."""
+    out: list[T] = []
+    todo: list[object] = list(effects)
+    while todo:
+        thing = todo.pop()
+        if isinstance(thing, kind):
+            out.append(thing)
+        if is_dataclass(thing) and not isinstance(thing, type):
+            for f in fields(thing):
+                value: object = getattr(thing, f.name)
+                if isinstance(value, tuple):
+                    todo.extend(value)  # pyright: ignore[reportUnknownArgumentType]
+                elif is_dataclass(value):
+                    todo.append(value)
+    return out
 
 
 def load_game_data(data_dir: Path) -> GameData:
@@ -172,6 +217,7 @@ def load_game_data(data_dir: Path) -> GameData:
     structures = {i: _structure(i, t) for i, t in _tables(data_dir / "structures")}
     dummies = {i: _dummy(i, t) for i, t in _tables(data_dir / "dummies")}
     minions = {i: _minion(i, t) for i, t in _tables(data_dir / "minions")}
+    powerups = {i: _powerup(i, t) for i, t in _tables(data_dir / "powerups")}
     seen: set[str] = set()
     for ids in (heroes, structures, dummies, minions):
         for thing in ids:
@@ -182,6 +228,7 @@ def load_game_data(data_dir: Path) -> GameData:
         for res in ability.cost:
             if res not in resources:
                 raise DataError(f"ability {ability.id!r} costs unknown resource {res!r}")
+    _check_restores(resources, abilities, powerups)
     for hero in heroes.values():
         for pool in hero.pools:
             if pool.resource not in resources:
@@ -189,7 +236,22 @@ def load_game_data(data_dir: Path) -> GameData:
         for ability_id in hero.abilities:
             if ability_id not in abilities:
                 raise DataError(f"hero {hero.id!r} has unknown ability {ability_id!r}")
-    return GameData(resources, abilities, heroes, data_hash(data_dir), structures, dummies, minions)
+    return GameData(
+        resources, abilities, heroes, data_hash(data_dir), structures, dummies, minions, powerups
+    )
+
+
+def _check_restores(
+    resources: dict[str, ResourceDef],
+    abilities: dict[str, AbilityDef],
+    powerups: dict[str, PowerupDef],
+) -> None:
+    effect_lists = [(f"ability {a.id!r}", list(a.effects)) for a in abilities.values()]
+    effect_lists += [(f"power-up {p.id!r}", list(p.effects)) for p in powerups.values()]
+    for owner, effects in effect_lists:
+        for restore in _inner(effects, Restore):
+            if restore.resource not in resources:
+                raise DataError(f"{owner} restores unknown resource {restore.resource!r}")
 
 
 def data_hash(data_dir: Path) -> str:
@@ -297,6 +359,23 @@ def _minion(mid: str, t: Table) -> MinionDef:
     stats.done()
     t.done()
     return minion
+
+
+def _powerup(pid: str, t: Table) -> PowerupDef:
+    color = t.string("color")
+    if not _COLOR.fullmatch(color):
+        raise t.error("'color' must look like \"#6fd3ff\"")
+    powerup = PowerupDef(
+        id=pid,
+        name=t.string("name"),
+        color=color,
+        radius=t.number("radius", 0.6, minimum=0.1),
+        respawn=t.number("respawn", minimum=1),
+        first_spawn=t.number("first_spawn", 0, minimum=0),
+        effects=parse_effects(t.tables("effects")),
+    )
+    t.done()
+    return powerup
 
 
 def _hero(hid: str, t: Table) -> HeroDef:

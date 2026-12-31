@@ -1,0 +1,12 @@
+# Hit harder and faster for a while: worth fighting over.
+name = "Fury"
+color = "#ff5a4a"
+respawn = 90
+first_spawn = 60
+
+[[effects]]
+type = "status"
+id = "fury"
+name = "Fury"
+duration = 20
+modifiers = { damage_dealt = "+25%", attack_speed = "+30%" }

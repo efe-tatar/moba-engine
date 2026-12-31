@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from enum import IntEnum
 
-from moba_shared.effects import Effect, Visual
+from moba_shared.effects import Effect, StatusDef, Visual
 from moba_shared.game_data import AttackDef
 from moba_shared.geometry import Vec2
 
@@ -34,16 +34,20 @@ class DamageOverTimeStatus:
 
 
 @dataclass(slots=True)
-class SpeedStatus:
-    multiplier: float
+class Status:
+    """A status a unit has right now (see effects.StatusDef)."""
+
+    definition: StatusDef
+    key: object
+    """Statuses with the same key are the same status (for refreshing)."""
+    source: int
+    """Unit that applied it: it gets the credit for what its trigger does."""
+    started: float
     until: float
-
-
-@dataclass(slots=True)
-class ShieldStatus:
-    amount: float
+    shield: float = 0.0
     """Damage it can still absorb."""
-    until: float
+    charges: int = 0
+    """Trigger firings left (0 = no limit)."""
 
 
 @dataclass(slots=True)
@@ -75,14 +79,7 @@ class LiveZone:
     interval: float
     allies: tuple[Effect, ...]
     enemies: tuple[Effect, ...]
-
-
-@dataclass(slots=True)
-class AttackModifier:
-    """Extra effects for the next basic attack."""
-
-    until: float
-    effects: tuple[Effect, ...]
+    triggered: bool = False
 
 
 @dataclass(slots=True)
@@ -114,6 +111,8 @@ class Unit:
     died_at: float = 0.0
     disturbed_at: float = 0.0
     """Last time it was hurt, or was still stunned, slowed, burning or being moved."""
+    base_max_health: float = 100.0
+    """Max health before statuses; `max_health` follows it plus their modifiers."""
     max_health: float = 100.0
     health: float = 100.0
     health_regen: float = 0.0
@@ -131,10 +130,8 @@ class Unit:
     dash_speed: float = 0.0
     forced: bool = False
     """The current dash is not the unit's own (it is being pulled)."""
-    speed_changes: list[SpeedStatus] = field(default_factory=list[SpeedStatus])
+    statuses: list[Status] = field(default_factory=list[Status])
     stunned_until: float = 0.0
-    empowered: AttackModifier | None = None
-    shields: list[ShieldStatus] = field(default_factory=list[ShieldStatus])
     orb: Orb | None = None
     action: int = 0
     """The last Action this unit started (what the client animates)."""
@@ -146,21 +143,46 @@ class Unit:
     def pool(self, resource: str) -> Pool | None:
         return next((p for p in self.pools if p.resource == resource), None)
 
+    def stat(self, name: str, base: float = 1.0) -> float:
+        """A stat after every status: (base + flats) * (1 + percents / 100) * multipliers."""
+        flat, percent, multiplier = 0.0, 0.0, 1.0
+        for status in self.statuses:
+            for m in status.definition.modifiers:
+                if m.stat == name:
+                    flat += m.flat
+                    percent += m.percent
+                    multiplier *= m.multiplier
+        return max(0.0, (base + flat) * (1.0 + percent / 100.0) * multiplier)
+
     def current_speed(self) -> float:
-        speed = self.speed
-        for change in self.speed_changes:
-            speed *= change.multiplier
-        return speed
+        return self.stat("move_speed", self.speed)
 
     def stunned(self, now: float) -> bool:
         return now < self.stunned_until
 
     def shield(self) -> float:
-        return sum(s.amount for s in self.shields)
+        return sum(s.shield for s in self.statuses)
+
+    def has_trigger(self, when: str) -> bool:
+        return any(
+            s.definition.trigger is not None and s.definition.trigger.when == when
+            for s in self.statuses
+        )
 
     def act(self, action: "Action") -> None:
         self.action = action
         self.actions += 1
+
+
+@dataclass(slots=True)
+class LivePowerup:
+    """A power-up spot: what lies there, and when it is (back) up."""
+
+    id: int
+    kind: str
+    pos: Vec2
+    ready_at: float
+    """Simulated time it is up from; it can be taken once sim.time reaches it."""
 
 
 @dataclass(slots=True)
@@ -179,6 +201,10 @@ class LiveProjectile:
     on_hit: tuple[Effect, ...]
     homing_target: int | None = None
     """Basic attacks follow their target and always hit (unless it dies first)."""
+    attack_damage: float = 0.0
+    """For a basic attack: the damage it deals when it lands (as an attack hit)."""
+    triggered: bool = False
+    """Launched by a trigger: what it does fires no triggers."""
     hit: set[int] = field(default_factory=set[int])
     """Units already hit (piercing projectiles hit each unit once)."""
 

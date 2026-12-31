@@ -26,6 +26,8 @@ _RESOURCE_STATE = struct.Struct("<BHH")
 _PROJECTILE_STATE = struct.Struct("<IIBff")
 _EVENT_STATE = struct.Struct("<IIBBffffff")
 _ABILITY_STATE = struct.Struct("<Hff")
+_STATUS_STATE = struct.Struct("<Hff")
+_POWERUP_STATE = struct.Struct("<IBff")
 _PLAYER_INFO = struct.Struct("<IIHBHHHf")
 _KILL_INFO = struct.Struct("<III")
 
@@ -214,12 +216,34 @@ class AbilityState:
 
 
 @dataclass(frozen=True, slots=True)
+class StatusState:
+    """A named status on your own hero (a buff or a debuff), for the HUD."""
+
+    name: int
+    """Index in GameData.status_names."""
+    left: float
+    """Seconds left (inf: until removed)."""
+    total: float
+
+
+@dataclass(frozen=True, slots=True)
+class PowerupState:
+    """A power-up that is up, waiting on the map."""
+
+    id: int
+    kind: int
+    """Index in GameData.powerup_ids."""
+    pos: Vec2
+
+
+@dataclass(frozen=True, slots=True)
 class SelfState:
     """Things only the player controlling the hero needs."""
 
     abilities: tuple[AbilityState, ...] = ()
     respawn_in: float = 0.0
     """Seconds until respawn while dead, else 0."""
+    statuses: tuple[StatusState, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,6 +258,7 @@ class Snapshot:
     events: tuple[EventState, ...] = ()
     """Recent one-off visual events; repeated for a while, deduplicated by id."""
     me: SelfState = SelfState()
+    powerups: tuple[PowerupState, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -479,6 +504,12 @@ def _write_snapshot(w: _Writer, msg: Snapshot) -> None:
     for a in msg.me.abilities:
         w.raw(_ABILITY_STATE.pack(a.ability, a.cooldown_left, a.cooldown_total))
     w.f32(msg.me.respawn_in)
+    w.u8(len(msg.me.statuses))
+    for st in msg.me.statuses:
+        w.raw(_STATUS_STATE.pack(st.name, min(st.left, 1e9), min(st.total, 1e9)))
+    w.u8(len(msg.powerups))
+    for pu in msg.powerups:
+        w.raw(_POWERUP_STATE.pack(pu.id, pu.kind, pu.pos.x, pu.pos.y))
 
 
 # --- Decoding -----------------------------------------------------------------------------
@@ -564,6 +595,14 @@ class _Reader:
         ability, left, total = self._unpack(_ABILITY_STATE)
         return AbilityState(int(ability), _finite(float(left)), _finite(float(total)))
 
+    def status_state(self) -> StatusState:
+        name, left, total = self._unpack(_STATUS_STATE)
+        return StatusState(int(name), _finite(float(left)), _finite(float(total)))
+
+    def powerup_state(self) -> PowerupState:
+        pid, kind, x, y = self._unpack(_POWERUP_STATE)
+        return PowerupState(int(pid), int(kind), self._vec(x, y))
+
     @staticmethod
     def _vec(x: float, y: float) -> Vec2:
         return Vec2(_finite(float(x)), _finite(float(y)))
@@ -608,8 +647,11 @@ def decode(data: bytes) -> Message:
             projectiles = tuple(r.projectile_state() for _ in range(r.u16()))
             events = tuple(r.event_state() for _ in range(r.u8()))
             abilities = tuple(r.ability_state() for _ in range(r.u8()))
-            me = SelfState(abilities, r.f32())
-            msg = Snapshot(tick, last_seq, units, projectiles, events, me)
+            respawn_in = r.f32()
+            statuses = tuple(r.status_state() for _ in range(r.u8()))
+            powerups = tuple(r.powerup_state() for _ in range(r.u8()))
+            me = SelfState(abilities, respawn_in, statuses)
+            msg = Snapshot(tick, last_seq, units, projectiles, events, me, powerups)
         case MsgType.SCOREBOARD:
             tick = r.u32()
             players = tuple(r.player_info() for _ in range(r.u8()))
