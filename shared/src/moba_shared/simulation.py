@@ -8,7 +8,7 @@ from moba_shared import combat
 from moba_shared.commands import AttackCommand, CastCommand, Command, MoveCommand, StopCommand
 from moba_shared.constants import TICK_DT
 from moba_shared.effects import Effect, Visual
-from moba_shared.game_data import GameData, HeroDef, StructureDef
+from moba_shared.game_data import DummyDef, GameData, HeroDef, StructureDef
 from moba_shared.geometry import Vec2
 from moba_shared.map_data import MapData
 from moba_shared.pathfinding import find_path
@@ -82,6 +82,14 @@ class Simulation:
         unit.max_health = unit.health = structure.health
         unit.attack = structure.attack
         self.units[unit.id] = unit
+        return unit
+
+    def spawn_dummy(self, dummy: DummyDef, team: int, pos: Vec2) -> Unit:
+        """A training dummy: it stands where it is put, and comes back there."""
+        unit = self.spawn_unit(team, pos, radius=dummy.radius, speed=0.0)
+        unit.dummy = dummy.id
+        unit.max_health = unit.health = dummy.health
+        unit.home = pos
         return unit
 
     def respawn(self, unit_id: int, pos: Vec2) -> None:
@@ -216,7 +224,8 @@ class Simulation:
             return
         enemies = [
             u for u in self.units.values()
-            if not u.dead and u.team != unit.team and u.structure is None and in_range(u)
+            if not u.dead and u.team != unit.team and in_range(u)
+            and u.structure is None and u.dummy is None
         ]  # fmt: skip
         nearest = min(enemies, key=lambda u: (unit.pos.distance_to(u.pos), u.id), default=None)
         unit.attack_target = nearest.id if nearest else None

@@ -59,6 +59,7 @@ tests/
   - `teams`: how many teams players are split into (0 = free-for-all)
   - spawn points, each for one team or for anyone
   - structures (`[[structures]]`: kind, team, position), such as turrets
+  - training dummies (`[[dummies]]`: kind, team, position), on open floor
   - three optional **visual layers**, each the size of the layout, that only the client reads:
     - `heights`: the surface level of each cell, in blocks
     - `materials`: what each cell is made of (grass, cobblestone, planks, ship deck, dark wood, stone brick, crates, logs, cabin)
@@ -81,6 +82,7 @@ tests/
 - Keeping these two separate is what makes hero switching possible: the old hero unit is removed and a new one is created for the same player. Gold and items stay with the player.
 - **Teams:** a team is an id. Free-for-all means each player has their own team. On team maps the server puts each new player in the smallest team, and they spawn and respawn at their team's spawns.
 - **Structures** (`data/structures/`) are units that never move: health, a radius and an optional basic attack. A turret shoots the nearest enemy hero in range and stays on its target while that target stays in range. Structures cannot be stunned, slowed or pulled. A destroyed structure stays as a wreck.
+- **Training dummies** (`data/dummies/`) are for trying heroes out. A dummy never moves on its own and cannot die: its health stops at 1. It can be hit, slowed, stunned and pulled like a hero, and turrets ignore it. Once nothing has touched it for `reset_after` seconds, it heals to full and goes back to its spot. The Training map has one dummy for each team.
 
 ---
 
@@ -128,7 +130,7 @@ Data files are checked strictly: unknown keys, wrong types and references to mis
 | Hero | Id | Style | Status |
 |---|---|---|---|
 | **Yusuf** | `yusuf` | Fire drake pup, ranged. Q Fire Spit (projectile + burn), W Scorch (cone), E Hop (dash), R Ember Rain (delayed area). | Playable |
-| **Hooker** | `hooker` | Heavy steam robot, melee. Q Hook (projectile + pull), W Overdrive (speed boost, then a slow), E Power Punch (next attack: bonus damage + stun), R Shockwave (damage + slow around himself). | Playable |
+| **Hooker** | `hooker` | Hulking deep-sea fish with a huge anchor in his fist, melee. Q Hook (the anchor is thrown, then pulls), W Overdrive (speed boost, then a slow), E Power Punch (next attack: bonus damage + stun), R Shockwave (damage + slow around himself). | Playable |
 | **Zalim Büşra** | `zalim_busra` | Sorceress with an orb, ranged. Q Fling (the orb flies to a spot and stays), W Ripple (damage around the orb, then a zone that speeds allies and slows enemies), E Guard (the orb sticks to an ally or herself and shields them), R Implosion (damage around the orb, enemies dragged to its centre). | Playable |
 
 **Orbs.** A hero with an `[orb]` section (`leash`, `return_speed`) has an orb. It starts stuck to its owner and moves with whoever it sticks to. It flies back to its owner when she walks more than `leash` cells from it while it rests, when the ally holding it dies or wanders off that far, and when she respawns. Orbs float, so walls do not stop them. Snapshots send it like a projectile with id `ORB_ID_BASE + owner`; its visual says whether it is held (`orb_held`, drawn circling the holder) or not (`orb`).

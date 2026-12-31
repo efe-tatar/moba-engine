@@ -20,6 +20,9 @@ In the client, type your name, pick a hero and double-click the server in the li
 If it isn't listed, type its address and press Join. The host's firewall must allow
 UDP port 27015.
 
+To try heroes out on training dummies (one ally, one enemy), host the Training map:
+`uv run moba-server --map training`.
+
 ## Controls
 
 | Input | Action |

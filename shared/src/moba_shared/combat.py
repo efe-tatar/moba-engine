@@ -400,8 +400,12 @@ def damage(sim: "Simulation", target: Unit, amount: float, source: int) -> None:
         amount -= soaked
     target.shields = [s for s in target.shields if s.amount > 0]
     target.health -= amount
+    target.disturbed_at = sim.time
     if target.health <= 0:
-        kill(sim, target, source)
+        if target.dummy is not None:
+            target.health = 1.0  # a dummy goes down to its last point, never out
+        else:
+            kill(sim, target, source)
 
 
 def kill(sim: "Simulation", unit: Unit, killer: int) -> None:
@@ -435,6 +439,22 @@ def update_statuses(sim: "Simulation", unit: Unit) -> None:
     unit.shields = [s for s in unit.shields if s.until > sim.time]
     if unit.empowered is not None and unit.empowered.until <= sim.time:
         unit.empowered = None
+    if unit.dummy is not None:
+        _reset_dummy(sim, unit)
+
+
+def _reset_dummy(sim: "Simulation", unit: Unit) -> None:
+    """A dummy left alone for a while heals up and goes back to its spot."""
+    busy = unit.dash_to is not None or unit.stunned(sim.time) or unit.dots or unit.speed_changes
+    if busy:
+        unit.disturbed_at = sim.time
+        return
+    dummy = sim.data.dummies.get(unit.dummy or "") if sim.data is not None else None
+    if dummy is None or sim.time - unit.disturbed_at < dummy.reset_after:
+        return
+    unit.health = unit.max_health
+    if unit.home is not None:
+        unit.pos = unit.home
 
 
 # --- Basic attacks ------------------------------------------------------------------------

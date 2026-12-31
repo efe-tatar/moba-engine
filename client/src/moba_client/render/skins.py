@@ -21,7 +21,6 @@ type Shade = NDArray[np.float64]
 
 SKIN_NAMES = (
     "cloth",
-    "velvet",
     "stripes",
     "hair",
     "leather",
@@ -29,6 +28,17 @@ SKIN_NAMES = (
     "hat",
     "face_witch",
     "corset",
+    "scales",
+    "belly",
+    "membrane",
+    "horn",
+    "face_drake",
+    "snout",
+    "burlap",
+    "bullseye",
+    "face_dummy",
+    "face_fish",
+    "iron",
 )
 SKIN_TILES = {name: i for i, name in enumerate(SKIN_NAMES)}
 """Skin name -> tile index in the atlas (what the shader is given)."""
@@ -44,7 +54,6 @@ def build_skins() -> Image:
     rng = np.random.default_rng(77)
     makers = {
         "cloth": _cloth,
-        "velvet": _velvet,
         "stripes": _stripes,
         "hair": _hair,
         "leather": _leather,
@@ -52,6 +61,17 @@ def build_skins() -> Image:
         "hat": _hat,
         "face_witch": _face_witch,
         "corset": _corset,
+        "scales": _scales,
+        "belly": _belly,
+        "membrane": _membrane,
+        "horn": _horn,
+        "face_drake": _face_drake,
+        "snout": _snout,
+        "burlap": _burlap,
+        "bullseye": _bullseye,
+        "face_dummy": _face_dummy,
+        "face_fish": _face_fish,
+        "iron": _iron,
     }
     atlas = np.zeros((TILE, TILE * len(SKIN_NAMES), 4), np.uint8)
     for name, make in makers.items():
@@ -86,16 +106,6 @@ def _cloth(rng: np.random.Generator) -> Image:
         shade[:, x] *= 0.82  # the fold's shadow
         shade[:, (x + 1) % TILE] *= 1.06  # and its lit edge
     shade[rng.random((TILE, TILE)) < 0.04] *= 0.88
-    return _tint(shade)
-
-
-def _velvet(rng: np.random.Generator) -> Image:
-    """Heavy, deep cloth (a cape): darker, with long soft folds."""
-    shade = _noise(rng, 0.04) * 0.86
-    x = np.arange(TILE)
-    shade *= 0.92 + 0.08 * np.sin(x / TILE * np.pi * 4)[None, :]
-    shade[:, 5] *= 0.8
-    shade[:, 11] *= 0.8
     return _tint(shade)
 
 
@@ -207,4 +217,146 @@ def _corset(rng: np.random.Generator) -> Image:
     collar = np.zeros((TILE, TILE), bool)
     collar[0:2, 4:12] = True
     _paint(img, collar, (204, 190, 210))
+    return img
+
+
+def _scales(rng: np.random.Generator) -> Image:
+    """Fish scales: rows of round-bottomed scales, each row overlapping the one above and
+    shifted by half a scale. Each scale is lit at its root and darkens to its rim."""
+    width, height = 8, 4  # two scales across a tile, four rows down it
+    shade = np.ones((TILE, TILE))
+    y, x = np.mgrid[0:TILE, 0:TILE]
+    for row in range(-1, TILE // height + 1):  # top to bottom: each row covers the last
+        for column in range(-1, TILE // width + 1):
+            cx = column * width + (width / 2) * (row % 2) + width / 2
+            cy = row * height
+            dx = (x - cx + TILE / 2) % TILE - TILE / 2  # wrap, so the tile repeats
+            dy = (y - cy + TILE / 2) % TILE - TILE / 2
+            r = np.hypot(dx / (width / 2 + 0.4), dy / (height + 0.6))
+            inside = (r < 1.0) & (dy >= 0)
+            shade[inside] = 1.04 - 0.16 * r[inside] ** 2
+            shade[inside & (r > 0.8)] = 0.8  # the rim
+    return _tint(shade * _noise(rng, 0.025))
+
+
+def _belly(rng: np.random.Generator) -> Image:
+    """Belly plates: wide bands with a dark seam between them."""
+    shade = _noise(rng, 0.03)
+    shade[3::4, :] *= 0.72
+    shade[0::4, :] *= 1.05
+    return _tint(shade)
+
+
+def _membrane(rng: np.random.Generator) -> Image:
+    """A thin wing: light, with dark veins fanning out."""
+    shade = _noise(rng, 0.03) * 0.96
+    for y in range(TILE):
+        for vein in (1, 6, 11):
+            shade[y, (vein + y // 3) % TILE] *= 0.7
+    return _tint(shade)
+
+
+def _horn(rng: np.random.Generator) -> Image:
+    """Horn and spikes: ridged bands, rougher than bone."""
+    shade = _noise(rng, 0.05)
+    shade[::3, :] *= 0.8
+    return _tint(shade)
+
+
+def _face_drake(rng: np.random.Generator) -> Image:
+    """The top of a drake's face (its snout covers the rest): heavy brows over big green
+    eyes, a white catch of light in each."""
+    shade = _noise(rng, 0.02)
+    shade[2, :] *= 0.9
+    img = _tint(shade)
+    brows = np.zeros((TILE, TILE), bool)
+    brows[3, 2:7] = brows[3, 9:14] = True
+    brows[2, 2] = brows[2, 13] = True  # raised at the outer ends: bold, not angry
+    img[brows, :3] = (150, 150, 150)
+    whites = np.zeros((TILE, TILE), bool)
+    whites[4:9, 3:7] = whites[4:9, 9:13] = True
+    _paint(img, whites, (250, 244, 228))
+    irises = np.zeros((TILE, TILE), bool)
+    irises[5:9, 4:6] = irises[5:9, 10:12] = True
+    _paint(img, irises, (64, 186, 96))
+    _paint(img, _pixels((6, 5), (7, 5), (8, 5), (6, 10), (7, 10), (8, 10)), (20, 40, 26))
+    _paint(img, _pixels((5, 4), (5, 11)), (255, 255, 255))
+    _paint(img, _pixels(*((4, x) for x in (3, 4, 5, 6, 9, 10, 11, 12))), (66, 18, 20))  # lids
+    return img
+
+
+def _snout(rng: np.random.Generator) -> Image:
+    """A drake's snout front: two nostrils and a wide grin with one little fang."""
+    shade = _noise(rng, 0.02) * 1.02
+    img = _tint(shade)
+    _paint(img, _pixels((4, 4), (5, 4), (4, 11), (5, 11)), (70, 14, 16))  # nostrils
+    mouth = np.zeros((TILE, TILE), bool)
+    mouth[11, 3:13] = True
+    mouth[10, 2] = mouth[10, 13] = True  # turned up at the corners
+    _paint(img, mouth, (70, 14, 16))
+    _paint(img, _pixels((12, 5), (13, 5)), (250, 240, 220))  # a fang
+    return img
+
+
+def _burlap(rng: np.random.Generator) -> Image:
+    """Coarse sackcloth: a loose weave of light and dark threads."""
+    shade = _noise(rng, 0.06) * 0.92
+    y, x = np.mgrid[0:TILE, 0:TILE]
+    shade[(x + y) % 2 == 0] *= 0.95
+    shade[:, 5] *= 0.85  # a seam
+    return _tint(shade)
+
+
+def _bullseye(rng: np.random.Generator) -> Image:
+    """A target painted on sackcloth: red and cream rings."""
+    img = _burlap(rng)
+    y, x = np.mgrid[0:TILE, 0:TILE]
+    ring = np.hypot(x - 7.5, y - 7.5)
+    _paint(img, ring < 6.5, (196, 48, 40))
+    _paint(img, ring < 4.8, (238, 224, 196))
+    _paint(img, ring < 3.0, (196, 48, 40))
+    _paint(img, ring < 1.3, (238, 224, 196))
+    return img
+
+
+def _face_dummy(rng: np.random.Generator) -> Image:
+    """A sack head: two button eyes and a stitched grin."""
+    img = _burlap(rng)
+    buttons = np.zeros((TILE, TILE), bool)
+    buttons[5:8, 3:6] = buttons[5:8, 10:13] = True
+    _paint(img, buttons, (52, 40, 34))
+    _paint(img, _pixels((5, 3), (5, 10)), (120, 104, 92))  # the buttons' shine
+    stitches = _pixels(*((11, col) for col in range(4, 12)), (10, 3), (10, 12))
+    _paint(img, stitches, (70, 50, 40))
+    crossing = ((row, col) for row in (10, 12) for col in (5, 7, 9))  # across the seam
+    _paint(img, _pixels(*crossing), (70, 50, 40))
+    return img
+
+
+def _face_fish(rng: np.random.Generator) -> Image:
+    """A big fish's brow (its jaw is a part of its own): round yellow eyes far apart under a
+    heavy scowl."""
+    img = _tint(_noise(rng, 0.03))
+    brows = np.zeros((TILE, TILE), bool)
+    for column, row in ((1, 3), (2, 3), (3, 4), (4, 4), (5, 5)):  # sloping down to the middle
+        brows[row, column] = brows[row, TILE - 1 - column] = True
+    img[brows, :3] = (90, 90, 90)
+    eyes = np.zeros((TILE, TILE), bool)
+    eyes[5:10, 1:5] = eyes[5:10, 11:15] = True
+    eyes[5, 4] = eyes[5, 11] = False  # cut by the scowl
+    _paint(img, eyes, (246, 214, 92))
+    pupils = np.zeros((TILE, TILE), bool)
+    pupils[6:9, 3] = pupils[6:9, 12] = True
+    _paint(img, pupils, (24, 20, 16))
+    _paint(img, _pixels((6, 2), (6, 13)), (255, 250, 220))
+    img[13:16, :, :3] = (img[13:16, :, :3] * 0.8).astype(np.uint8)  # the upper lip's shadow
+    return img
+
+
+def _iron(rng: np.random.Generator) -> Image:
+    """Old ship's iron: dark and pitted, with patches of rust."""
+    shade = _noise(rng, 0.1) * 0.9
+    img = _tint(shade)
+    rust = rng.random((TILE, TILE)) < 0.07
+    img[rust, :3] = (255, 170, 120)  # tints the iron towards rust
     return img

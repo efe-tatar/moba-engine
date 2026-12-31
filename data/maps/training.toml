@@ -1,0 +1,58 @@
+# The test arena for two teams, with a training dummy for each team in the middle.
+name = "Training"
+modes = ["arena", "normal"]
+teams = 2
+
+# "." floor, "#" wall (blocks movement and sight), "~" void (blocks movement, not sight).
+# Row 0 is y = 0; cell (x, y) covers [x, x+1) x [y, y+1).
+layout = """
+########################
+#......................#
+#......................#
+#...####......####.....#
+#...#..............#...#
+#...#....~~~~......#...#
+#........~~~~..........#
+#........~~~~..........#
+#...#....~~~~......#...#
+#...#..............#...#
+#...####......####.....#
+#......................#
+#......##......##......#
+#......................#
+#......................#
+########################
+"""
+
+[[spawns]]
+team = 0
+x = 2.5
+y = 2.5
+
+[[spawns]]
+team = 1
+x = 21.5
+y = 13.5
+
+# Spawns any team can use.
+[[spawns]]
+x = 21.5
+y = 2.5
+
+[[spawns]]
+x = 2.5
+y = 13.5
+
+# Either side of the middle pit, one per team: whichever team you are on, one is an ally and
+# the other an enemy. Hook one across the pit.
+[[dummies]]
+kind = "dummy"
+team = 0
+x = 7.5
+y = 7.0
+
+[[dummies]]
+kind = "dummy"
+team = 1
+x = 14.5
+y = 7.0

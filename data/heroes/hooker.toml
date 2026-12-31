@@ -1,4 +1,4 @@
-# Heavy steam robot. Melee: hooks enemies in and punches them.
+# A hulking deep-sea fish with a huge anchor. Melee: hooks enemies in and punches them.
 name = "Hooker"
 abilities = ["hooker_hook", "hooker_overdrive", "hooker_power_punch", "hooker_shockwave"]
 

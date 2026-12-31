@@ -113,6 +113,11 @@ class GameServer:
             if structure is None:
                 raise ValueError(f"map {map_id!r} uses unknown structure {placed.kind!r}")
             self.sim.spawn_structure(structure, placed.team, placed.pos)
+        for placed in map_data.dummies:
+            dummy = data.dummies.get(placed.kind)
+            if dummy is None:
+                raise ValueError(f"map {map_id!r} uses unknown dummy {placed.kind!r}")
+            self.sim.spawn_dummy(dummy, placed.team, placed.pos)
         self.clients: dict[Address, Client] = {}
         self.max_players = max_players
         self.timeout = timeout
@@ -307,7 +312,7 @@ class GameServer:
         )
 
     def _kind_index(self, u: Unit | None) -> int:
-        kind_id = (u.hero or u.structure) if u else None
+        kind_id = (u.hero or u.structure or u.dummy) if u else None
         kinds = self.data.unit_kinds
         return kinds.index(kind_id) + 1 if kind_id in kinds else 0
 
@@ -316,8 +321,12 @@ class GameServer:
         if client is not None:
             return client.name
         unit = self.sim.units.get(unit_id)
-        structure = self.data.structures.get(unit.structure or "") if unit else None
-        return structure.name if structure else "?"
+        if unit is None:
+            return "?"
+        thing = self.data.structures.get(unit.structure or "") or self.data.dummies.get(
+            unit.dummy or ""
+        )
+        return thing.name if thing else "?"
 
     # --- snapshots ------------------------------------------------------------------------
 

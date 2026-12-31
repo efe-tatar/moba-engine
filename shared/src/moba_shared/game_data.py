@@ -4,6 +4,7 @@
     data/abilities/<id>.toml   abilities: cooldown, cost, targeting, effects
     data/heroes/<id>.toml      heroes: stats, basic attack, resources, ability slots
     data/structures/<id>.toml  structures (turrets...): stats and basic attack
+    data/dummies/<id>.toml     training dummies: stats (they cannot die)
 
 The id of each thing is its file name. Server and client must load identical data:
 `content_hash` covers every file in data/ and is checked when connecting.
@@ -105,24 +106,39 @@ class StructureDef:
 
 
 @dataclass(frozen=True, slots=True)
+class DummyDef:
+    """A training dummy: it never moves on its own and cannot die, but it can be hit, slowed,
+    stunned and dragged around like a hero."""
+
+    id: str
+    name: str
+    health: float
+    radius: float
+    reset_after: float
+    """Seconds left alone (not hurt, stunned, slowed or moved) before it heals up and goes
+    back to its spot."""
+
+
+@dataclass(frozen=True, slots=True)
 class GameData:
     resources: dict[str, ResourceDef]
     abilities: dict[str, AbilityDef]
     heroes: dict[str, HeroDef]
     content_hash: str
     structures: dict[str, StructureDef] = field(default_factory=dict[str, StructureDef])
+    dummies: dict[str, DummyDef] = field(default_factory=dict[str, DummyDef])
     # Stable numbering, used to refer to things in network messages.
     resource_ids: tuple[str, ...] = field(init=False)
     ability_ids: tuple[str, ...] = field(init=False)
     hero_ids: tuple[str, ...] = field(init=False)
     unit_kinds: tuple[str, ...] = field(init=False)
-    """Every hero id, then every structure id: what a unit can be."""
+    """Every hero id, then every structure id, then every dummy id: what a unit can be."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "resource_ids", tuple(sorted(self.resources)))
         object.__setattr__(self, "ability_ids", tuple(sorted(self.abilities)))
         object.__setattr__(self, "hero_ids", tuple(sorted(self.heroes)))
-        kinds = (*self.hero_ids, *sorted(self.structures))
+        kinds = (*self.hero_ids, *sorted(self.structures), *sorted(self.dummies))
         object.__setattr__(self, "unit_kinds", kinds)
 
 
@@ -131,9 +147,13 @@ def load_game_data(data_dir: Path) -> GameData:
     abilities = {i: _ability(i, t) for i, t in _tables(data_dir / "abilities")}
     heroes = {i: _hero(i, t) for i, t in _tables(data_dir / "heroes")}
     structures = {i: _structure(i, t) for i, t in _tables(data_dir / "structures")}
+    dummies = {i: _dummy(i, t) for i, t in _tables(data_dir / "dummies")}
     for sid in structures:
         if sid in heroes:
             raise DataError(f"{sid!r} is both a hero and a structure: rename one")
+    for did in dummies:
+        if did in heroes or did in structures:
+            raise DataError(f"{did!r} is a dummy and also a hero or structure: rename one")
     for ability in abilities.values():
         for res in ability.cost:
             if res not in resources:
@@ -145,7 +165,7 @@ def load_game_data(data_dir: Path) -> GameData:
         for ability_id in hero.abilities:
             if ability_id not in abilities:
                 raise DataError(f"hero {hero.id!r} has unknown ability {ability_id!r}")
-    return GameData(resources, abilities, heroes, data_hash(data_dir), structures)
+    return GameData(resources, abilities, heroes, data_hash(data_dir), structures, dummies)
 
 
 def data_hash(data_dir: Path) -> str:
@@ -222,6 +242,20 @@ def _structure(sid: str, t: Table) -> StructureDef:
     stats.done()
     t.done()
     return structure
+
+
+def _dummy(did: str, t: Table) -> DummyDef:
+    stats = _required(t, "stats")
+    dummy = DummyDef(
+        id=did,
+        name=t.string("name"),
+        health=stats.number("health", minimum=1),
+        radius=stats.number("radius", minimum=0.1),
+        reset_after=stats.number("reset_after", minimum=0),
+    )
+    stats.done()
+    t.done()
+    return dummy
 
 
 def _hero(hid: str, t: Table) -> HeroDef:

@@ -124,7 +124,7 @@ def build_subjects(data: GameData, data_dir: Path) -> list[Subject]:
         top = _height(kind)
         focus = glm.vec3(mid, top * 0.5, mid)
         distance = 2.2 + top * 2.6
-        animated = category == "Heroes"
+        animated = category in ("Heroes", "Dummies")
         return Subject(
             category, name, island, focus, distance, kind, True, wreck, animated=animated
         )
@@ -135,6 +135,8 @@ def build_subjects(data: GameData, data_dir: Path) -> list[Subject]:
         name = data.structures[s].name
         subjects.append(unit("Structures", name, s))
         subjects.append(unit("Structures", f"{name} (wreck)", s, wreck=True))
+    for d in sorted(data.dummies):
+        subjects.append(unit("Dummies", data.dummies[d].name, d))
     for name, decor, look_y, distance in PROPS:
         subjects.append(Subject("Props", name, stage(decor), glm.vec3(mid, look_y, mid), distance))
     for visual in (*PROJECTILE_LOOKS, Visual.ORB):

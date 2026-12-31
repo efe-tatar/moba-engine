@@ -116,6 +116,8 @@ def kind_name(u_kind: int, data: GameData) -> str:
         return data.heroes[kid].name
     if kid in data.structures:
         return data.structures[kid].name
+    if kid in data.dummies:
+        return data.dummies[kid].name
     return "?"
 
 

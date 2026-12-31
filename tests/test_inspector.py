@@ -18,9 +18,9 @@ from moba_client.render.animation import (
     is_leg,
 )
 from moba_client.render.hero_model import (
+    BRUTE,
     DRAKE,
     MODELS,
-    ROBOT,
     SORCERESS,
     Part,
     pose,
@@ -35,14 +35,14 @@ DATA_DIR = Path(__file__).parent.parent / "data"
 DATA = load_game_data(DATA_DIR)
 
 
-def test_every_hero_structure_prop_projectile_and_map_is_listed() -> None:
+def test_every_hero_structure_dummy_prop_projectile_and_map_is_listed() -> None:
     subjects = build_subjects(DATA, DATA_DIR)
     categories = {s.category for s in subjects}
-    assert categories == {"Heroes", "Structures", "Props", "Projectiles", "Maps"}
+    assert categories == {"Heroes", "Structures", "Dummies", "Props", "Projectiles", "Maps"}
     names = {s.name for s in subjects}
     assert {"Yusuf", "Hooker", "Zalim Büşra", "Turret", "Turret (wreck)"} <= names
-    assert {"Sky Bridge", "Shipyard", "Ruins", "Mast", "Orb"} <= names
-    assert all(s.animated == (s.category == "Heroes") for s in subjects)
+    assert {"Training Dummy", "Sky Bridge", "Shipyard", "Ruins", "Training", "Mast"} <= names
+    assert all(s.animated == (s.category in ("Heroes", "Dummies")) for s in subjects)
 
 
 def test_browsing_wraps_around_and_jumps_between_categories() -> None:
@@ -93,14 +93,15 @@ def test_stage_is_a_small_island_with_the_prop_in_the_middle() -> None:
 
 def test_walk_frames_pose_exactly_like_the_game_walk() -> None:
     for swing in (-1.0, 0.0, 0.4):
-        old = pose(ROBOT, 2.0, 3.0, 0.5, swing, 1.0)
-        new = pose_frame(ROBOT, 2.0, 3.0, 0.5, walk_swing(ROBOT, swing), 1.0)
+        old = pose(BRUTE, 2.0, 3.0, 0.5, swing, 1.0)
+        new = pose_frame(BRUTE, 2.0, 3.0, 0.5, walk_swing(BRUTE, swing), 1.0)
         assert all(a == b for a, b in zip(old, new, strict=True))
 
 
 def test_arms_and_legs_are_told_apart() -> None:
-    assert sum(is_arm(p) for p in ROBOT) == 4  # left arm, hook arm and the two hook pieces
-    assert sum(is_leg(p) for p in ROBOT) == 2
+    arms = [p for p in BRUTE if is_arm(p)]
+    assert sum(p.color not in ("iron", "chain") for p in arms) == 8  # and the anchor held
+    assert sum(is_leg(p) for p in BRUTE) == 6  # two legs: leg, foot and claws
     assert not any(is_arm(p) for p in DRAKE)  # four legs, no arms
 
 
@@ -127,7 +128,7 @@ def test_casting_raises_the_arms_and_death_lies_down() -> None:
     cast = clip("cast").play(SORCERESS, 0.4)
     arms = [a for p, a in zip(SORCERESS, cast.limbs, strict=True) if is_arm(p)]
     assert arms and all(a > 2 for a in arms)
-    dead = clip("death").play(ROBOT, clip("death").duration)
+    dead = clip("death").play(BRUTE, clip("death").duration)
     assert dead.roll == pytest.approx(math.pi / 2)
 
 
@@ -139,26 +140,26 @@ ALIVE = AnimState(dead=False, stunned=False, action=0)
 def test_a_new_action_plays_its_clip_but_one_seen_first_does_not() -> None:
     anim = UnitAnimator()
     first = AnimState(False, False, pack_action(Action.ATTACK, 5))
-    anim.frame(1, ROBOT, first, 0.0, 0.0)  # joined mid-game: that attack is old news
-    rest = anim.frame(1, ROBOT, first, 0.0, 0.3)
+    anim.frame(1, BRUTE, first, 0.0, 0.0)  # joined mid-game: that attack is old news
+    rest = anim.frame(1, BRUTE, first, 0.0, 0.3)
     attacking = anim.frame(
-        1, ROBOT, AnimState(False, False, pack_action(Action.ATTACK, 6)), 0.0, 1.0
+        1, BRUTE, AnimState(False, False, pack_action(Action.ATTACK, 6)), 0.0, 1.0
     )
-    swung = anim.frame(1, ROBOT, AnimState(False, False, pack_action(Action.ATTACK, 6)), 0.0, 1.3)
+    swung = anim.frame(1, BRUTE, AnimState(False, False, pack_action(Action.ATTACK, 6)), 0.0, 1.3)
     assert rest is not None and swung is not None and attacking is not None
-    hook_arm = next(i for i, p in enumerate(ROBOT) if is_arm(p) and p.center[2] > 0)
+    hook_arm = next(i for i, p in enumerate(BRUTE) if is_arm(p) and p.center[2] > 0)
     assert abs(rest.limbs[hook_arm]) < 0.1
     assert swung.limbs[hook_arm] > 1.0  # striking 0.3 s in
-    done = anim.frame(1, ROBOT, AnimState(False, False, pack_action(Action.ATTACK, 6)), 0.0, 2.0)
+    done = anim.frame(1, BRUTE, AnimState(False, False, pack_action(Action.ATTACK, 6)), 0.0, 2.0)
     assert done is not None and abs(done.limbs[hook_arm]) < 0.1
 
 
 def test_legs_keep_walking_under_an_attack() -> None:
     anim = UnitAnimator()
-    anim.frame(1, ROBOT, ALIVE, 1.0, 0.0)
-    f = anim.frame(1, ROBOT, AnimState(False, False, pack_action(Action.ATTACK, 1)), 1.0, 0.3)
+    anim.frame(1, BRUTE, ALIVE, 1.0, 0.0)
+    f = anim.frame(1, BRUTE, AnimState(False, False, pack_action(Action.ATTACK, 1)), 1.0, 0.3)
     assert f is not None
-    legs = [a for p, a in zip(ROBOT, f.limbs, strict=True) if is_leg(p)]
+    legs = [a for p, a in zip(BRUTE, f.limbs, strict=True) if is_leg(p)]
     assert legs and all(abs(a) > 0.3 for a in legs)
 
 
@@ -171,8 +172,8 @@ def test_dead_heroes_fall_then_disappear_and_stunned_ones_sway() -> None:
     assert anim.frame(1, SORCERESS, dead, 0.0, 10.0 + DEATH_SHOWN) is None
     assert anim.frame(1, SORCERESS, ALIVE, 0.0, 20.0) is not None  # respawned
     stunned = AnimState(False, True, 0)
-    anim.frame(2, ROBOT, stunned, 0.0, 0.2)  # the stun starts
-    swaying = anim.frame(2, ROBOT, stunned, 0.0, 0.5)
+    anim.frame(2, BRUTE, stunned, 0.0, 0.2)  # the stun starts
+    swaying = anim.frame(2, BRUTE, stunned, 0.0, 0.5)
     assert swaying is not None and swaying.roll != 0
 
 

@@ -27,6 +27,9 @@ class Part:
     """Skin tiled over every face (render/skins.py); empty = a plain colour."""
     front: str = ""
     """Skin stretched once over the +x face (a face, a bodice front); empty = `texture`."""
+    tilt: float = 0.0
+    """Radians the box is turned about its own centre, around the side axis (+ tips its front
+    up): for things held at an angle, like a weapon in a fist."""
 
 
 HUMANOID = (
@@ -39,42 +42,6 @@ HUMANOID = (
     Part((0.02, 0.06, 0.06), (0.165, 1.01, -0.07), 0.0, 0.0, "eyes"),
     Part((0.02, 0.06, 0.06), (0.165, 1.01, 0.07), 0.0, 0.0, "eyes"),
 )
-
-DRAKE = (  # Yusuf: a dog-like fire drake on four legs
-    Part((0.12, 0.26, 0.12), (0.20, 0.13, -0.13), 0.26, 1.0, "drake_dark"),
-    Part((0.12, 0.26, 0.12), (0.20, 0.13, 0.13), 0.26, -1.0, "drake_dark"),
-    Part((0.12, 0.26, 0.12), (-0.20, 0.13, -0.13), 0.26, -1.0, "drake_dark"),
-    Part((0.12, 0.26, 0.12), (-0.20, 0.13, 0.13), 0.26, 1.0, "drake_dark"),
-    Part((0.62, 0.30, 0.36), (0.0, 0.40, 0.0), 0.0, 0.0, "drake"),
-    Part((0.50, 0.06, 0.26), (0.0, 0.26, 0.0), 0.0, 0.0, "light"),  # belly
-    Part((0.36, 0.30, 0.32), (0.40, 0.66, 0.0), 0.0, 0.0, "drake"),  # head
-    Part((0.18, 0.14, 0.22), (0.64, 0.60, 0.0), 0.0, 0.0, "light"),  # snout
-    Part((0.04, 0.04, 0.04), (0.735, 0.64, -0.05), 0.0, 0.0, "eyes"),  # nostrils
-    Part((0.04, 0.04, 0.04), (0.735, 0.64, 0.05), 0.0, 0.0, "eyes"),
-    Part((0.02, 0.07, 0.07), (0.585, 0.72, -0.09), 0.0, 0.0, "eyes"),
-    Part((0.02, 0.07, 0.07), (0.585, 0.72, 0.09), 0.0, 0.0, "eyes"),
-    Part((0.10, 0.20, 0.06), (0.32, 0.72, -0.19), 0.0, 0.0, "drake_dark"),  # floppy ears
-    Part((0.10, 0.20, 0.06), (0.32, 0.72, 0.19), 0.0, 0.0, "drake_dark"),
-    Part((0.22, 0.03, 0.16), (-0.02, 0.57, -0.25), 0.0, 0.0, "drake_dark"),  # little wings
-    Part((0.22, 0.03, 0.16), (-0.02, 0.57, 0.25), 0.0, 0.0, "drake_dark"),
-    Part((0.36, 0.10, 0.10), (-0.46, 0.46, 0.0), 0.0, 0.0, "drake"),  # tail
-    Part((0.10, 0.12, 0.12), (-0.66, 0.50, 0.0), 0.0, 0.0, "light"),  # tail tip
-)
-
-ROBOT = (  # Hooker: heavy steam robot with a hook arm
-    Part((0.20, 0.44, 0.20), (0.0, 0.22, -0.13), 0.44, 1.0, "metal"),
-    Part((0.20, 0.44, 0.20), (0.0, 0.22, 0.13), 0.44, -1.0, "metal"),
-    Part((0.36, 0.50, 0.56), (0.0, 0.70, 0.0), 0.0, 0.0, "robot"),
-    Part((0.38, 0.10, 0.58), (0.0, 0.48, 0.0), 0.0, 0.0, "dark"),  # belt
-    Part((0.26, 0.24, 0.30), (0.02, 1.07, 0.0), 0.0, 0.0, "metal"),  # head
-    Part((0.02, 0.06, 0.22), (0.155, 1.09, 0.0), 0.0, 0.0, "glow"),  # visor
-    Part((0.10, 0.26, 0.10), (-0.14, 1.12, 0.17), 0.0, 0.0, "dark"),  # chimney
-    Part((0.16, 0.46, 0.16), (0.0, 0.66, -0.36), 0.88, -0.8, "metal"),  # left arm
-    Part((0.22, 0.48, 0.22), (0.0, 0.64, 0.39), 0.88, 0.8, "robot_dark"),  # hook arm
-    Part((0.26, 0.08, 0.08), (0.08, 0.36, 0.39), 0.88, 0.8, "dark"),  # the hook
-    Part((0.08, 0.16, 0.08), (0.19, 0.42, 0.39), 0.88, 0.8, "dark"),
-)
-
 
 LEG_JOINT = 0.42
 ARM_JOINT = 0.86
@@ -97,7 +64,212 @@ def _witch_side(side: int) -> tuple[Part, ...]:
     )
 
 
-SORCERESS = (  # Zalim Büşra: a blonde witch in deep violet, with a tall bent hat and a high collar
+def _drake_leg(x: float, side: int, swing: float, haunch: bool) -> tuple[Part, ...]:
+    """One leg of the drake: a scaly leg (a thick haunch at the back), a foot and claws."""
+    z = 0.135 * side
+    hip = 0.30
+    leg = (0.20, 0.25, 0.15) if haunch else (0.14, 0.22, 0.13)
+    return (
+        Part(leg, (x, 0.07 + leg[1] / 2, z), hip, swing, "drake", "scales"),
+        Part((0.18, 0.07, 0.15), (x + 0.02, 0.035, z), hip, swing, "drake_dark", "scales"),
+        Part((0.03, 0.035, 0.12), (x + 0.125, 0.0175, z), hip, swing, "horn"),  # claws
+    )
+
+
+def _drake_side(side: int) -> tuple[Part, ...]:
+    """What the drake has on each side of its head and back (side -1 = left, 1 = right)."""
+    z = side
+    return (
+        # A horn that sweeps back from the brow and curls up at the tip.
+        Part((0.08, 0.12, 0.07), (0.30, 1.02, 0.12 * z), 0.0, 0.0, "horn", "horn"),
+        Part((0.08, 0.07, 0.06), (0.23, 1.09, 0.13 * z), 0.0, 0.0, "horn", "horn"),
+        Part((0.07, 0.07, 0.05), (0.16, 1.12, 0.14 * z), 0.0, 0.0, "horn", "horn"),
+        Part((0.04, 0.06, 0.04), (0.11, 1.16, 0.14 * z), 0.0, 0.0, "horn", "horn"),
+        # A fin behind the cheek.
+        Part((0.12, 0.12, 0.04), (0.27, 0.86, 0.215 * z), 0.0, 0.0, "wing", "membrane"),
+        *_drake_wing(side),
+    )
+
+
+BRUTE_HIP = 0.40
+BRUTE_SHOULDER = 0.92
+
+
+def _brute_leg(side: int) -> tuple[Part, ...]:
+    """A short, thick leg with a wide webbed foot and pale claws."""
+    z, swing = 0.17 * side, -1.0 * side
+    return (
+        Part(
+            (0.22, 0.34, 0.20), (-0.02, 0.25, z), BRUTE_HIP, swing, "fish", "scales"
+        ),  # into the body
+        Part((0.28, 0.08, 0.22), (0.02, 0.04, z), BRUTE_HIP, swing, "fish_dark", "scales"),
+        Part((0.04, 0.04, 0.18), (0.17, 0.02, z), BRUTE_HIP, swing, "teeth"),
+    )
+
+
+def _brute_arm(side: int) -> tuple[Part, ...]:
+    """A long arm hanging down, knuckles near the ground: a heavy shoulder, a fin down the
+    forearm."""
+    z, swing = side, 0.8 * side
+    joint = BRUTE_SHOULDER
+    return (
+        Part((0.22, 0.18, 0.18), (0.0, 0.86, 0.40 * z), joint, swing, "fish", "scales"),
+        Part((0.18, 0.36, 0.17), (0.02, 0.62, 0.42 * z), joint, swing, "fish", "scales"),
+        Part((0.22, 0.18, 0.22), (0.04, 0.38, 0.43 * z), joint, swing, "fish_dark", "scales"),
+        Part((0.10, 0.16, 0.03), (-0.10, 0.66, 0.51 * z), joint, swing, "fin", "membrane"),
+    )
+
+
+ANCHOR = (  # a huge iron anchor, ring at the back: what Hooker throws (it flies towards +x)
+    Part((0.80, 0.10, 0.10), (-0.10, 0.0, 0.0), 0.0, 0.0, "iron", "iron"),  # the shank
+    Part((0.08, 0.08, 0.50), (-0.38, 0.0, 0.0), 0.0, 0.0, "iron", "iron"),  # the stock
+    Part((0.08, 0.06, 0.20), (-0.56, 0.0, 0.0), 0.0, 0.0, "iron", "iron"),  # the ring
+    Part((0.10, 0.06, 0.06), (-0.50, 0.0, -0.08), 0.0, 0.0, "iron", "iron"),
+    Part((0.10, 0.06, 0.06), (-0.50, 0.0, 0.08), 0.0, 0.0, "iron", "iron"),
+    Part((0.11, 0.11, 0.84), (0.30, 0.0, 0.0), 0.0, 0.0, "iron", "iron"),  # the arms
+    Part((0.26, 0.10, 0.12), (0.22, 0.0, -0.40), 0.0, 0.0, "iron", "iron"),  # curving back
+    Part((0.26, 0.10, 0.12), (0.22, 0.0, 0.40), 0.0, 0.0, "iron", "iron"),
+    Part((0.12, 0.08, 0.20), (0.06, 0.0, -0.42), 0.0, 0.0, "iron", "iron"),  # the flukes
+    Part((0.12, 0.08, 0.20), (0.06, 0.0, 0.42), 0.0, 0.0, "iron", "iron"),
+)
+
+GRIP = glm.vec3(0.04, 0.38, 0.43)
+"""The centre of the right fist, where the anchor is held."""
+GRIP_ANGLE = math.radians(45)
+"""How far the anchor points up from straight ahead, like a sword in a blocky fist."""
+
+_ANCHOR_IN_HAND: tuple[tuple[tuple[float, float, float], tuple[float, float, float]], ...] = (
+    # (size, centre) along the anchor: u from the grip to the crown, v across, w sideways.
+    ((0.92, 0.09, 0.09), (0.16, 0.0, 0.0)),  # the shank
+    ((0.07, 0.07, 0.34), (-0.22, 0.0, 0.0)),  # the stock, across it
+    ((0.14, 0.035, 0.05), (-0.37, 0.055, 0.0)),  # the ring
+    ((0.14, 0.035, 0.05), (-0.37, -0.055, 0.0)),
+    ((0.035, 0.145, 0.05), (-0.44, 0.0, 0.0)),
+    ((0.11, 0.50, 0.11), (0.61, 0.0, 0.0)),  # the crown and its arms
+    ((0.30, 0.10, 0.10), (0.48, 0.22, 0.0)),  # curving back towards the ring
+    ((0.30, 0.10, 0.10), (0.48, -0.22, 0.0)),
+    ((0.14, 0.16, 0.13), (0.33, 0.25, 0.0)),  # the flukes
+    ((0.14, 0.16, 0.13), (0.33, -0.25, 0.0)),
+)
+
+
+def _held_anchor() -> tuple[Part, ...]:
+    """A huge anchor held in the right fist like a sword, pointing forward and up: the ring
+    behind the fist, the crown and flukes out front. It swings with the arm."""
+    joint, swing = BRUTE_SHOULDER, 0.8
+    cos, sin = math.cos(GRIP_ANGLE), math.sin(GRIP_ANGLE)
+    parts: list[Part] = []
+    for size, (u, v, w) in _ANCHOR_IN_HAND:
+        center = (GRIP.x + u * cos - v * sin, GRIP.y + u * sin + v * cos, GRIP.z + w)
+        parts.append(Part(size, center, joint, swing, "iron", "iron", tilt=GRIP_ANGLE))
+    return tuple(parts)
+
+
+BRUTE = (  # Hooker: a hulking deep-sea fish on two legs, a lantern lure, a huge anchor in hand
+    *_brute_leg(-1),
+    *_brute_leg(1),
+    *_brute_arm(-1),
+    *_brute_arm(1),
+    *_held_anchor(),
+    # A barrel of a body: scales, a pale belly and a rope belt.
+    Part((0.50, 0.56, 0.64), (0.0, 0.66, 0.0), 0.0, 0.0, "fish", "scales"),
+    Part((0.04, 0.46, 0.44), (0.26, 0.63, 0.0), 0.0, 0.0, "fish_belly", "belly"),
+    Part((0.53, 0.06, 0.66), (0.0, 0.42, 0.0), 0.0, 0.0, "rope", "trim"),
+    *(  # gill slits behind the jaw
+        Part((0.02, 0.15, 0.01), (0.06 + 0.06 * i, 0.82, side * 0.322), 0.0, 0.0, "fish_dark")
+        for i in range(3)
+        for side in (-1, 1)
+    ),
+    # The head, one with the body: grumpy eyes painted on, a lantern lure on a stalk.
+    Part((0.46, 0.30, 0.60), (0.03, 1.08, 0.0), 0.0, 0.0, "fish", "scales", "face_fish"),
+    Part((0.035, 0.24, 0.035), (0.06, 1.35, 0.0), 0.0, 0.0, "fish_dark"),
+    Part((0.20, 0.035, 0.035), (0.14, 1.47, 0.0), 0.0, 0.0, "fish_dark"),
+    Part((0.035, 0.08, 0.035), (0.24, 1.43, 0.0), 0.0, 0.0, "fish_dark"),
+    Part((0.10, 0.10, 0.10), (0.24, 1.35, 0.0), 0.0, 0.0, "glow_lure"),
+    # A huge underbite: the jaw juts out, teeth up from it and down from the head.
+    Part((0.03, 0.09, 0.54), (0.255, 0.885, 0.0), 0.0, 0.0, "mouth"),
+    Part((0.16, 0.12, 0.62), (0.22, 0.78, 0.0), 0.0, 0.0, "fish_belly", "belly"),
+    *(Part((0.04, 0.06, 0.05), (0.27, 0.905, z), 0.0, 0.0, "teeth") for z in (-0.16, 0.0, 0.16)),
+    *(Part((0.04, 0.07, 0.05), (0.28, 0.875, z), 0.0, 0.0, "teeth") for z in (-0.08, 0.08)),
+    Part((0.05, 0.11, 0.05), (0.28, 0.895, -0.26), 0.0, 0.0, "teeth"),  # tusks
+    Part((0.05, 0.11, 0.05), (0.28, 0.895, 0.26), 0.0, 0.0, "teeth"),
+    # Fins: on the back, the sides of the head, and a fish's tail.
+    Part((0.24, 0.10, 0.04), (-0.10, 1.28, 0.0), 0.0, 0.0, "fin", "membrane"),
+    Part((0.16, 0.08, 0.04), (-0.16, 1.37, 0.0), 0.0, 0.0, "fin", "membrane"),
+    Part((0.06, 0.30, 0.04), (-0.27, 0.80, 0.0), 0.0, 0.0, "fin", "membrane"),
+    Part((0.16, 0.14, 0.04), (-0.06, 1.05, -0.32), 0.0, 0.0, "fin", "membrane"),
+    Part((0.16, 0.14, 0.04), (-0.06, 1.05, 0.32), 0.0, 0.0, "fin", "membrane"),
+    Part((0.14, 0.12, 0.14), (-0.31, 0.44, 0.0), 0.0, 0.0, "fish", "scales"),
+    Part((0.06, 0.26, 0.32), (-0.40, 0.50, 0.0), 0.0, 0.0, "fin", "membrane"),
+    # Barnacles crusted on the shoulders and head.
+    Part((0.08, 0.05, 0.08), (-0.10, 0.955, 0.20), 0.0, 0.0, "barnacle", "horn"),
+    Part((0.06, 0.04, 0.06), (0.04, 0.95, -0.24), 0.0, 0.0, "barnacle", "horn"),
+    Part((0.05, 0.05, 0.05), (-0.17, 0.955, -0.14), 0.0, 0.0, "barnacle", "horn"),
+    Part((0.06, 0.04, 0.06), (-0.08, 1.25, 0.16), 0.0, 0.0, "barnacle", "horn"),
+)
+
+
+WING_COLUMNS = 8
+WING_FINGERS = (3, 6)
+"""Columns where a finger bone runs down to a point of the scalloped trailing edge."""
+
+
+def _drake_wing(side: int) -> tuple[Part, ...]:
+    """A bat-like wing raised up and back from the shoulder, splaying out as it goes, built
+    in thin columns: a scaly arm along its top edge, the membrane under it, finger bones down
+    to the points of its scalloped edge, and a claw at the tip."""
+    parts = [Part((0.08, 0.08, 0.06), (0.03, 0.62, 0.17 * side), 0.0, 0.0, "drake", "scales")]
+    for i in range(WING_COLUMNS):
+        x, z = 0.02 - 0.045 * i, (0.19 + 0.008 * i) * side  # overlapping: one surface
+        top = 0.70 + 0.065 * i
+        bottom = 0.56 + 0.04 * i + 0.09 * math.sin(math.pi * i / 3) ** 2
+        middle = (top + bottom) / 2
+        parts.append(
+            Part((0.047, top - bottom, 0.035), (x, middle, z), 0.0, 0.0, "wing", "membrane")
+        )
+        arm = (0.047, 0.08, 0.05)  # tall enough to meet the next column's: one arm
+        parts.append(Part(arm, (x, top, z), 0.0, 0.0, "drake", "scales"))
+        if i in WING_FINGERS:
+            parts.append(Part((0.02, top - bottom, 0.04), (x, middle, z), 0.0, 0.0, "drake_dark"))
+    last = WING_COLUMNS - 1
+    tip = (0.02 - 0.045 * last - 0.02, 0.70 + 0.065 * last + 0.07, (0.19 + 0.008 * last) * side)
+    parts.append(Part((0.04, 0.07, 0.04), tip, 0.0, 0.0, "horn"))
+    return tuple(parts)
+
+
+DRAKE = (  # Yusuf: a young red fire drake, all head and horns, with an ember in its tail
+    *_drake_leg(0.17, -1, 1.0, False),
+    *_drake_leg(0.17, 1, -1.0, False),
+    *_drake_leg(-0.17, -1, -1.0, True),
+    *_drake_leg(-0.17, 1, 1.0, True),
+    # Body: a round scaly trunk, a cream belly and chest in plates, spikes down the back.
+    Part((0.50, 0.30, 0.34), (0.0, 0.42, 0.0), 0.0, 0.0, "drake", "scales"),
+    Part((0.42, 0.04, 0.27), (0.0, 0.265, 0.0), 0.0, 0.0, "belly", "belly"),
+    Part((0.05, 0.27, 0.25), (0.25, 0.43, 0.0), 0.0, 0.0, "belly", "belly"),
+    Part((0.07, 0.07, 0.04), (0.10, 0.60, 0.0), 0.0, 0.0, "horn", "horn"),
+    Part((0.08, 0.09, 0.04), (-0.04, 0.61, 0.0), 0.0, 0.0, "horn", "horn"),
+    Part((0.07, 0.07, 0.04), (-0.17, 0.60, 0.0), 0.0, 0.0, "horn", "horn"),
+    # Neck and a big head: the face painted on its front, a snout with a smile, a cream jaw.
+    Part((0.18, 0.20, 0.22), (0.24, 0.62, 0.0), 0.0, 0.0, "drake", "scales"),
+    Part((0.40, 0.36, 0.40), (0.36, 0.80, 0.0), 0.0, 0.0, "drake", "scales", "face_drake"),
+    Part((0.16, 0.15, 0.28), (0.63, 0.705, 0.0), 0.0, 0.0, "drake", "scales", "snout"),
+    Part((0.20, 0.04, 0.26), (0.61, 0.62, 0.0), 0.0, 0.0, "belly", "belly"),
+    Part((0.06, 0.06, 0.04), (0.24, 1.0, 0.0), 0.0, 0.0, "horn", "horn"),  # a crest spike
+    *_drake_side(-1),
+    *_drake_side(1),
+    # A tail that thins out and curls up to a glowing ember, spikes along its top.
+    Part((0.20, 0.17, 0.17), (-0.33, 0.40, 0.0), 0.0, 0.0, "drake", "scales"),
+    Part((0.18, 0.12, 0.12), (-0.51, 0.34, 0.0), 0.0, 0.0, "drake", "scales"),
+    Part((0.16, 0.09, 0.09), (-0.67, 0.33, 0.0), 0.0, 0.0, "drake", "scales"),
+    Part((0.09, 0.10, 0.08), (-0.78, 0.39, 0.0), 0.0, 0.0, "drake", "scales"),
+    Part((0.06, 0.06, 0.03), (-0.34, 0.51, 0.0), 0.0, 0.0, "horn", "horn"),
+    Part((0.05, 0.05, 0.03), (-0.52, 0.42, 0.0), 0.0, 0.0, "horn", "horn"),
+    Part((0.11, 0.12, 0.11), (-0.83, 0.48, 0.0), 0.0, 0.0, "glow_fire"),
+    Part((0.06, 0.08, 0.06), (-0.85, 0.57, 0.0), 0.0, 0.0, "glow_fire"),
+)
+
+
+SORCERESS = (  # Zalim Büşra: a blonde witch in deep violet, with a tall bent hat
     *_witch_side(-1),
     *_witch_side(1),
     # Dress: a flared skirt in two tiers, a trimmed hem, a corseted bodice and a belt.
@@ -108,14 +280,8 @@ SORCERESS = (  # Zalim Büşra: a blonde witch in deep violet, with a tall bent 
     Part((0.24, 0.055, 0.36), (0.0, 0.555, 0.0), 0.0, 0.0, "belt", "leather"),
     Part((0.02, 0.06, 0.08), (0.125, 0.555, 0.0), 0.0, 0.0, "gold"),  # buckle
     Part((0.03, 0.06, 0.06), (0.118, 0.80, 0.0), 0.0, 0.0, "glow_violet"),  # brooch
-    # Cape from the shoulders, and its tall collar standing up behind the head.
-    Part((0.05, 0.64, 0.42), (-0.135, 0.53, 0.0), 0.0, 0.0, "cape", "velvet"),
-    Part((0.06, 0.18, 0.48), (-0.15, 0.22, 0.0), 0.0, 0.0, "cape", "velvet"),
-    Part((0.04, 0.22, 0.44), (-0.12, 0.95, 0.0), 0.0, 0.0, "cape", "velvet"),
-    Part((0.16, 0.17, 0.04), (-0.04, 0.93, -0.215), 0.0, 0.0, "cape", "velvet"),
-    Part((0.16, 0.17, 0.04), (-0.04, 0.93, 0.215), 0.0, 0.0, "cape", "velvet"),
     Part((0.20, 0.03, 0.40), (0.0, 0.855, 0.0), 0.0, 0.0, "gold", "trim"),  # shoulder chain
-    # A big head, its face painted on the front; long dark hair down the back and sides.
+    # A big head, its face painted on the front; blonde hair down the back and sides.
     Part((0.32, 0.32, 0.32), (0.0, 1.03, 0.0), 0.0, 0.0, "light", "", "face_witch"),
     # The hair wraps the head (top, sides, back), stopping just behind the face, so a thin
     # frame of it shows around the face; it falls down the back, and two tresses over the
@@ -165,6 +331,25 @@ TURRET = (  # stone tower, timber frame, battlements and a floating team crystal
     _still((0.5, 0.7, 0.05), (0.0, 1.2, 0.67), "team"),
 )
 
+DUMMY = (  # a straw training dummy on a post: a target on its chest, a scarf in team colour
+    _still((0.40, 0.06, 0.10), (0.0, 0.03, 0.0), "wood_dark"),  # the stand's feet
+    _still((0.10, 0.06, 0.40), (0.0, 0.03, 0.0), "wood_dark"),
+    _still((0.07, 0.44, 0.07), (0.0, 0.28, 0.0), "wood"),  # the post
+    Part((0.26, 0.38, 0.30), (0.0, 0.66, 0.0), 0.0, 0.0, "sack", "burlap", "bullseye"),
+    Part((0.27, 0.04, 0.31), (0.0, 0.50, 0.0), 0.0, 0.0, "rope", "trim"),  # tied at the waist
+    _still((0.06, 0.05, 0.08), (0.0, 0.455, 0.06), "straw"),  # straw poking out under it
+    _still((0.05, 0.06, 0.06), (0.0, 0.45, -0.07), "straw"),
+    _still((0.06, 0.06, 0.66), (0.0, 0.76, 0.0), "wood"),  # the crossbar arms
+    Part((0.11, 0.11, 0.10), (0.0, 0.76, -0.24), 0.0, 0.0, "sack", "burlap"),  # stuffed sleeves
+    Part((0.11, 0.11, 0.10), (0.0, 0.76, 0.24), 0.0, 0.0, "sack", "burlap"),
+    _still((0.06, 0.09, 0.05), (0.0, 0.76, -0.355), "straw"),
+    _still((0.06, 0.09, 0.05), (0.0, 0.76, 0.355), "straw"),
+    _still((0.28, 0.05, 0.32), (0.0, 0.875, 0.0), "team"),  # the scarf, and its loose end
+    _still((0.03, 0.16, 0.07), (-0.15, 0.80, 0.07), "team_dark"),
+    Part((0.26, 0.26, 0.26), (0.0, 1.03, 0.0), 0.0, 0.0, "sack", "burlap", "face_dummy"),
+    _still((0.04, 0.06, 0.12), (0.0, 1.18, 0.0), "straw"),  # a tuft on top
+)
+
 TURRET_RUBBLE = (
     _still((1.9, 0.3, 1.9), (0.0, 0.15, 0.0), "stone_dark"),
     _still((1.2, 0.5, 1.0), (-0.1, 0.5, 0.15), "stone"),
@@ -175,9 +360,10 @@ TURRET_RUBBLE = (
 
 MODELS: dict[str, tuple[Part, ...]] = {
     "yusuf": DRAKE,
-    "hooker": ROBOT,
+    "hooker": BRUTE,
     "zalim_busra": SORCERESS,
     "turret": TURRET,
+    "dummy": DUMMY,
 }
 WRECKS: dict[str, tuple[Part, ...]] = {"turret": TURRET_RUBBLE}
 """What a dead structure leaves behind."""
@@ -197,7 +383,9 @@ def model_for(hero: str | None) -> tuple[Part, ...]:
 
 def part_emissive(part: Part) -> float:
     """1 for parts that glow (ignore lighting)."""
-    return 1.0 if part.color in ("glow", "team_glow", "glow_violet") else 0.0
+    return (
+        1.0 if part.color in ("glow", "team_glow", "glow_violet", "glow_fire", "glow_lure") else 0.0
+    )
 
 
 FIXED_COLORS: dict[str, Color] = {
@@ -212,13 +400,23 @@ FIXED_COLORS: dict[str, Color] = {
     "wood_dark": (0.33, 0.23, 0.16),
     # Heroes have their own colours, so you can tell who is who; the team shows in their
     # outline, ring and health bar instead.
-    "drake": (0.95, 0.50, 0.18),  # Yusuf: orange fire drake
-    "drake_dark": (0.66, 0.26, 0.11),
-    "robot": (0.86, 0.70, 0.24),  # Hooker: mustard work robot
-    "robot_dark": (0.52, 0.41, 0.16),
+    "drake": (0.84, 0.20, 0.15),  # Yusuf: a red drake, cream horns and belly, gold wings
+    "drake_dark": (0.52, 0.11, 0.11),
+    "belly": (0.98, 0.80, 0.50),
+    "horn": (0.96, 0.88, 0.70),
+    "wing": (0.98, 0.62, 0.22),
+    "fish": (0.22, 0.50, 0.56),  # Hooker: a deep teal fish, a pale belly, coral fins
+    "fish_dark": (0.13, 0.32, 0.38),
+    "fish_belly": (0.82, 0.88, 0.78),
+    "fin": (0.96, 0.52, 0.38),
+    "barnacle": (0.84, 0.80, 0.70),
+    "teeth": (0.96, 0.94, 0.86),
+    "mouth": (0.30, 0.06, 0.10),
+    "iron": (0.40, 0.42, 0.46),
+    "chain": (0.24, 0.25, 0.29),  # the thrown anchor's chain: darker than the anchor
+    "glow_lure": (0.45, 1.0, 0.80),
     "robe": (0.48, 0.26, 0.66),  # Zalim Büşra: deep violet, plum and gold
     "robe_dark": (0.32, 0.16, 0.44),
-    "cape": (0.40, 0.17, 0.42),
     "hat": (0.36, 0.24, 0.46),
     "belt": (0.36, 0.24, 0.20),
     "stockings": (0.78, 0.74, 0.80),
@@ -226,6 +424,10 @@ FIXED_COLORS: dict[str, Color] = {
     "hair": (0.94, 0.78, 0.44),  # golden blonde: bright against the violet
     "boots": (0.30, 0.20, 0.24),
     "glow_violet": (0.85, 0.45, 1.0),
+    "glow_fire": (1.0, 0.55, 0.12),
+    "sack": (0.80, 0.68, 0.48),  # the training dummy: burlap, rope and straw
+    "rope": (0.62, 0.48, 0.30),
+    "straw": (0.94, 0.82, 0.42),
 }
 
 
@@ -297,6 +499,8 @@ def pose_frame(
             m = glm.rotate(m, angle, glm.vec3(0.0, 0.0, 1.0))
             m = glm.translate(m, -pivot)
         m = glm.translate(m, glm.vec3(*part.center))
+        if part.tilt:
+            m = glm.rotate(m, part.tilt, glm.vec3(0.0, 0.0, 1.0))
         matrices.append(glm.scale(m, glm.vec3(*part.size)))
     return matrices
 

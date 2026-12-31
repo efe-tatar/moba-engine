@@ -13,6 +13,8 @@ from moba_client.interpolation import ProjectileView, UnitView
 from moba_client.render.animation import AnimState, UnitAnimator
 from moba_client.render.camera import Camera
 from moba_client.render.hero_model import (
+    ANCHOR,
+    FIXED_COLORS,
     MAX_PARTS,
     WRECKS,
     Frame,
@@ -74,7 +76,7 @@ PROJECTILE_LOOKS: dict[int, tuple[float, tuple[float, float, float]]] = {
 """Visual -> (cube size, colour) for projectiles."""
 TURRET_SHOT_HEIGHT = 2.4
 """Turret bolts start at the crystal and drop to hit height on the way."""
-CHAIN_LINK_SPACING = 0.3
+CHAIN_LINK_SPACING = 0.16
 STUN_STARS = 3
 STUN_HEIGHT = 1.5
 HEIGHT_FOLLOW = 14.0
@@ -159,6 +161,9 @@ _CUBE_UVS = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
 """Texture corners of each face, in the order voxels.FACES lists its corners."""
 _PLAIN = struct.pack("2f", -1.0, -1.0)
 """Skin tiles of a box with none (a plain colour)."""
+
+
+CHAIN_SKIN = struct.pack("2f", tile_index("iron"), -1.0)
 
 
 def _skins(part: Part) -> bytes:
@@ -677,18 +682,26 @@ class Renderer:
             if p.visual == Visual.HOOK and owner is not None:
                 start = glm.vec3(owner.pos.x, self.unit_height(owner.id, owner.pos), owner.pos.y)
                 count += self._chain(data, start + glm.vec3(0, PROJECTILE_HEIGHT, 0), p.pos, y)
+            if p.visual == Visual.HOOK:
+                count += self._anchor(data, p, owner, y)
+                continue
             size, color = PROJECTILE_LOOKS.get(p.visual, (0.2, (1.0, 1.0, 1.0)))
             m = glm.translate(glm.vec3(p.pos.x, y, p.pos.y))
-            if p.visual == Visual.HOOK:  # a hook does not spin: it points where it flies
-                data += glm.scale(m, glm.vec3(size, size * 0.5, size)).to_bytes()
-                data += struct.pack("4f", *color, 0.0) + _PLAIN
-                count += 1
-                continue
             m = glm.rotate(m, self._time * 9.0 + p.id, glm.normalize(glm.vec3(1.0, 1.0, 0.3)))
             data += glm.scale(m, glm.vec3(size)).to_bytes()
             data += struct.pack("4f", *color, 1.0) + _PLAIN
             count += 1
         return count
+
+    def _anchor(self, data: bytearray, p: ProjectileView, owner: UnitView | None, y: float) -> int:
+        """A thrown anchor: flukes first, pointing away from its thrower."""
+        away = p.pos - owner.pos if owner is not None else Vec2(1.0, 0.0)
+        facing = math.atan2(away.y, away.x) if away.length() > 1e-4 else 0.0
+        for part, m in zip(ANCHOR, pose(ANCHOR, p.pos.x, p.pos.y, facing, 0.0, y), strict=True):
+            data += m.to_bytes()
+            data += struct.pack("4f", *part_color(part, (1.0, 1.0, 1.0)), 0.0)
+            data += _skins(part)
+        return len(ANCHOR)
 
     def _orb_spot(self, p: ProjectileView, units: list[UnitView]) -> tuple[float, float, float]:
         """Where an orb floats: circling the unit holding it, or bobbing where it rests."""
@@ -727,13 +740,14 @@ class Renderer:
         return base + PROJECTILE_HEIGHT
 
     def _chain(self, data: bytearray, start: glm.vec3, end: Vec2, end_y: float) -> int:
-        """Small links from the thrower to its hook."""
+        """Heavy links from the thrower to its anchor."""
         stop = glm.vec3(end.x, end_y, end.y)
-        links = min(48, int(glm.distance(start, stop) / CHAIN_LINK_SPACING))
+        links = min(96, int(glm.distance(start, stop) / CHAIN_LINK_SPACING))
         for i in range(1, links):
             p = glm.mix(start, stop, i / links)
-            data += glm.scale(glm.translate(p), glm.vec3(0.08)).to_bytes()
-            data += struct.pack("4f", 0.35, 0.36, 0.40, 0.0) + _PLAIN
+            size = glm.vec3(0.10, 0.10, 0.10) if i % 2 else glm.vec3(0.13, 0.08, 0.13)
+            data += glm.scale(glm.translate(p), size).to_bytes()
+            data += struct.pack("4f", *FIXED_COLORS["chain"], 0.0) + CHAIN_SKIN
         return max(0, links - 1)
 
     def _stun_stars(self, data: bytearray, u: UnitView, y: float) -> int:

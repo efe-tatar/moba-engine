@@ -23,6 +23,12 @@ Format:
     x = 4.0
     y = 2.0
 
+    [[dummies]]
+    kind = "dummy"      # id of a file in data/dummies: a training dummy, on open floor
+    team = 1
+    x = 1.5
+    y = 1.5
+
 Layout characters: `.` floor, `#` wall, `~` void, `o` obstacle. Row 0 is y = 0. Nobody can
 walk on the void; projectiles fly over it, and pulls drag units across it when they land on
 floor. Whether it is a sky abyss or the sea changes only how it looks.
@@ -79,9 +85,11 @@ class SpawnPoint:
 
 
 @dataclass(frozen=True, slots=True)
-class StructurePlacement:
+class Placement:
+    """A structure or a training dummy, put on the map for a team."""
+
     kind: str
-    """Id of a structure in the game data (data/structures)."""
+    """Its id in the game data (data/structures or data/dummies)."""
     team: int
     pos: Vec2
 
@@ -124,7 +132,8 @@ class MapData:
     """Identifies the exact map contents; server and client must have the same."""
     teams: int = 0
     """Number of teams players are split into; 0 = free-for-all."""
-    structures: tuple[StructurePlacement, ...] = ()
+    structures: tuple[Placement, ...] = ()
+    dummies: tuple[Placement, ...] = ()
     look: MapLook = field(default_factory=lambda: MapLook(0, 0, b"", "", ""))
 
 
@@ -150,7 +159,8 @@ def parse_map(text: str) -> MapData:
         raise MapError(f"'teams' must be an integer from 0 to {MAX_TEAMS}")
     grid = _parse_layout(doc.get("layout"))
     spawns = tuple(_parse_spawn(s, grid, teams) for s in _tables(doc, "spawns"))
-    structures = tuple(_parse_structure(s, teams) for s in _tables(doc, "structures"))
+    structures = tuple(_placement(s, teams, "structure") for s in _tables(doc, "structures"))
+    dummies = tuple(_placement(s, teams, "dummy") for s in _tables(doc, "dummies"))
     look = MapLook(
         grid.width,
         grid.height,
@@ -161,7 +171,7 @@ def parse_map(text: str) -> MapData:
     )
     normalized = text.replace("\r\n", "\n").encode()  # same hash whatever the line endings
     content_hash = hashlib.sha256(normalized).hexdigest()[:16]
-    return MapData(name, tuple(modes), grid, spawns, content_hash, teams, structures, look)
+    return MapData(name, tuple(modes), grid, spawns, content_hash, teams, structures, dummies, look)
 
 
 def _rows(text: object, key: str) -> list[str]:
@@ -219,16 +229,16 @@ def _parse_spawn(table: dict[str, Any], grid: Grid, teams: int) -> SpawnPoint:
     return SpawnPoint(pos, team)
 
 
-def _parse_structure(table: dict[str, Any], teams: int) -> StructurePlacement:
+def _placement(table: dict[str, Any], teams: int, what: str) -> Placement:
     if teams == 0:
-        raise MapError("structures belong to a team: set 'teams' first")
+        raise MapError(f"{what} placements belong to a team: set 'teams' first")
     kind = table.get("kind")
     if not isinstance(kind, str) or not _MAP_ID.fullmatch(kind):
-        raise MapError("each structure needs a 'kind' (a structure id)")
+        raise MapError(f"each {what} needs a 'kind' (a {what} id)")
     team = table.get("team")
-    _check_team(team, teams, "structure")
+    _check_team(team, teams, what)
     assert isinstance(team, int)
-    return StructurePlacement(kind, team, _position(table, "structure"))
+    return Placement(kind, team, _position(table, what))
 
 
 def _position(table: dict[str, Any], what: str) -> Vec2:

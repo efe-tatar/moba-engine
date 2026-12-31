@@ -14,6 +14,7 @@ from moba_client.render.hero_model import (
     HUMANOID,
     MODELS,
     WRECKS,
+    Part,
     WalkAnimator,
     model_for,
     pose,
@@ -191,7 +192,8 @@ def test_zoom_stays_in_range() -> None:
 
 
 def test_hero_faces_its_walking_direction() -> None:
-    for parts, body in ((HUMANOID, 2), (DRAKE, 4)):
+    for parts in (HUMANOID, DRAKE):
+        body = next(i for i, part in enumerate(parts) if part.swing == 0)  # after the limbs
         for facing in (0.0, math.pi / 2, -2.0):
             matrices = pose(parts, 0.0, 0.0, facing, 0.0)
             # Unit cube's +x face centre, in world space: the front of the body.
@@ -296,3 +298,12 @@ def test_every_model_part_uses_a_known_skin() -> None:
             for name in (part.texture, part.front):
                 assert not name or name in SKIN_TILES, name
             assert tile_index(part.texture) >= -1
+
+
+def test_a_tilted_part_turns_about_its_own_centre() -> None:
+    part = Part((1.0, 0.1, 0.1), (0.5, 1.0, 0.0), 0.0, 0.0, "iron", tilt=math.pi / 2)
+    (m,) = pose((part,), 0.0, 0.0, 0.0, 0.0)
+    centre: glm.vec4 = m * glm.vec4(0.0, 0.0, 0.0, 1.0)
+    tip: glm.vec4 = m * glm.vec4(0.5, 0.0, 0.0, 1.0)  # its front end now points up
+    assert (centre.x, centre.y) == pytest.approx((0.5, 1.0))
+    assert (tip.x, tip.y) == pytest.approx((0.5, 1.5))

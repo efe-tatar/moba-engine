@@ -104,6 +104,11 @@ class Unit:
     hero: str | None = None
     structure: str | None = None
     """Structure id for turrets and the like: they never move and shrug off crowd control."""
+    dummy: str | None = None
+    """Dummy id for training dummies: they cannot die, and go back to `home` when left alone."""
+    home: Vec2 | None = None
+    disturbed_at: float = 0.0
+    """Last time it was hurt, or was still stunned, slowed, burning or being moved."""
     max_health: float = 100.0
     health: float = 100.0
     health_regen: float = 0.0
