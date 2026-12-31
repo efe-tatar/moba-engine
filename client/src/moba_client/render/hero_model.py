@@ -195,24 +195,61 @@ def part_color(part: Part, team_color: Color) -> Color:
     return FIXED_COLORS.get(part.color, DARK)
 
 
+@dataclass(frozen=True, slots=True)
+class Frame:
+    """One moment of an animation: how far each part turns about its joint, and how the
+    whole model is moved (render/animation.py makes these)."""
+
+    limbs: tuple[float, ...] = ()
+    """Per part, in model order: radians about its joint, + swings it forward. Parts past
+    the end of the tuple do not turn."""
+    lift: float = 0.0
+    """Raises the whole model."""
+    forward: float = 0.0
+    """Moves the whole model along its facing (a lunge)."""
+    pitch: float = 0.0
+    """Tilts the whole model about its feet, + lifts the front."""
+    roll: float = 0.0
+    """Tips the whole model over sideways about its feet."""
+
+
+def walk_frame(parts: tuple[Part, ...], swing: float) -> Frame:
+    """The walk cycle at a swing value (-1..1)."""
+    return Frame(tuple(swing * part.swing * MAX_SWING for part in parts))
+
+
 def pose(
     parts: tuple[Part, ...], x: float, z: float, facing: float, swing: float, y: float = 0.0
 ) -> list[glm.mat4]:
-    """Model matrix of every part (for a unit cube centred on the origin).
+    """Model matrix of every part (for a unit cube centred on the origin), walking.
 
     facing: radians on the ground plane (0 = +x, towards +z); swing: -1..1 walk phase;
     y: height of the ground under the unit.
     """
-    base = glm.translate(glm.vec3(x, y, z))
+    return pose_frame(parts, x, z, facing, walk_frame(parts, swing), y)
+
+
+def pose_frame(
+    parts: tuple[Part, ...], x: float, z: float, facing: float, frame: Frame, y: float = 0.0
+) -> list[glm.mat4]:
+    """Model matrix of every part, in any animation frame."""
+    base = glm.translate(glm.vec3(x, y + frame.lift, z))
     # Ground angle (towards +z) becomes a rotation about -y in world space.
     base = glm.rotate(base, -facing, glm.vec3(0.0, 1.0, 0.0))
+    if frame.forward:
+        base = glm.translate(base, glm.vec3(frame.forward, 0.0, 0.0))
+    if frame.roll:
+        base = glm.rotate(base, frame.roll, glm.vec3(1.0, 0.0, 0.0))
+    if frame.pitch:
+        base = glm.rotate(base, frame.pitch, glm.vec3(0.0, 0.0, 1.0))
     matrices: list[glm.mat4] = []
-    for part in parts:
+    for i, part in enumerate(parts):
         m = base
-        if part.swing:
+        angle = frame.limbs[i] if i < len(frame.limbs) else 0.0
+        if angle:
             pivot = glm.vec3(0.0, part.pivot_y, 0.0)
             m = glm.translate(m, pivot)
-            m = glm.rotate(m, swing * part.swing * MAX_SWING, glm.vec3(0.0, 0.0, 1.0))
+            m = glm.rotate(m, angle, glm.vec3(0.0, 0.0, 1.0))
             m = glm.translate(m, -pivot)
         m = glm.translate(m, glm.vec3(*part.center))
         matrices.append(glm.scale(m, glm.vec3(*part.size)))

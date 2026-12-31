@@ -16,7 +16,7 @@ MAX_PACKET_SIZE = 1200
 """Stay under typical internet MTUs so packets are never fragmented."""
 
 _HEADER = struct.Struct("<4sB")
-_UNIT_STATE = struct.Struct("<IHBBfffHHHB")
+_UNIT_STATE = struct.Struct("<IHBBfffHHHBB")
 _RESOURCE_STATE = struct.Struct("<BHH")
 _PROJECTILE_STATE = struct.Struct("<IIBff")
 _EVENT_STATE = struct.Struct("<IIBBffffff")
@@ -152,10 +152,26 @@ class UnitState:
     resources: tuple[ResourceState, ...] = ()
     shield: int = 0
     """Damage its shields can still absorb."""
+    action: int = 0
+    """The unit's last action and how many it started: Action << ACTION_BITS | count. The
+    client starts an animation whenever this changes."""
 
     @property
     def dead(self) -> bool:
         return bool(self.flags & UNIT_DEAD)
+
+
+ACTION_BITS = 6
+"""UnitState.action keeps this many bits of the action count."""
+
+
+def pack_action(action: int, count: int) -> int:
+    return (action << ACTION_BITS | count % (1 << ACTION_BITS)) & 0xFF
+
+
+def unpack_action(value: int) -> tuple[int, int]:
+    """(Action, count modulo 2**ACTION_BITS)."""
+    return value >> ACTION_BITS, value & ((1 << ACTION_BITS) - 1)
 
 
 ORB_ID_BASE = 0xF000_0000
@@ -432,7 +448,8 @@ def _write_snapshot(w: _Writer, msg: Snapshot) -> None:
         w.raw(
             _UNIT_STATE.pack(
                 u.id, u.team, u.kind, u.flags, u.pos.x, u.pos.y, u.facing,
-                u.health, u.max_health, min(u.shield, 0xFFFF), len(u.resources),
+                u.health, u.max_health, min(u.shield, 0xFFFF), u.action & 0xFF,
+                len(u.resources),
             )
         )  # fmt: skip
         for r in u.resources:
@@ -494,11 +511,13 @@ class _Reader:
             raise ProtocolError("invalid UTF-8") from None
 
     def unit_state(self) -> UnitState:
-        uid, team, kind, flags, x, y, facing, hp, max_hp, shield, n = self._unpack(_UNIT_STATE)
+        uid, team, kind, flags, x, y, facing, hp, max_hp, shield, action, n = self._unpack(
+            _UNIT_STATE
+        )
         resources = tuple(self.resource_state() for _ in range(int(n)))
         return UnitState(
             int(uid), int(team), int(kind), int(flags), self._vec(x, y),
-            _finite(float(facing)), int(hp), int(max_hp), resources, int(shield),
+            _finite(float(facing)), int(hp), int(max_hp), resources, int(shield), int(action),
         )  # fmt: skip
 
     def resource_state(self) -> ResourceState:

@@ -47,6 +47,7 @@ from moba_shared.protocol import (
     UnitState,
     decode,
     encode,
+    pack_action,
 )
 from moba_shared.simulation import Simulation
 from moba_shared.units import Unit
@@ -330,6 +331,7 @@ class GameServer:
         return UnitState(
             u.id, u.team, kind, self._flags(u), u.pos, u.facing,
             math.ceil(u.health), math.ceil(u.max_health), resources, math.ceil(u.shield()),
+            pack_action(u.action, u.actions),
         )  # fmt: skip
 
     def _flags(self, u: Unit) -> int:

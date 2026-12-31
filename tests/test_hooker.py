@@ -10,7 +10,7 @@ from moba_shared.commands import AttackCommand, CastCommand, MoveCommand
 from moba_shared.game_data import load_game_data
 from moba_shared.geometry import Vec2
 from moba_shared.simulation import Simulation
-from moba_shared.units import Unit
+from moba_shared.units import Action, Unit
 
 DATA = load_game_data(Path(__file__).parent.parent / "data")
 HOOKER = dataclasses.replace(DATA.heroes["hooker"], health_regen=0.0)
@@ -38,6 +38,31 @@ def test_hook_pulls_the_enemy_next_to_hooker() -> None:
     assert target.health == 600 - 80
     gap = hooker.pos.distance_to(target.pos) - hooker.radius - target.radius
     assert gap == pytest.approx(0.15, abs=0.05)
+
+
+def test_hook_drags_across_water_onto_hookers_deck() -> None:
+    # Two decks with water between them; Hooker stands right at the edge of his, so the spot
+    # in front of him is over the water: the target is put on the nearest floor.
+    sim = Simulation(make_map(*["......~~~~~~......"] * 5), DATA)
+    hooker = sim.spawn_hero(HOOKER, team=1, pos=Vec2(5.5, 2.5))
+    target = sim.spawn_hero(DUMMY, team=2, pos=Vec2(13.5, 2.5))
+    sim.submit(CastCommand(hooker.id, HOOK, target.pos))
+    run_for(sim, 1.5)
+    assert target.health == 600 - 80
+    assert target.pos.x < 6  # on Hooker's deck, not left in the water
+    assert sim.map.grid.circle_clear(target.pos, target.radius)
+
+
+def test_a_pull_that_ends_over_water_lands_on_the_nearest_floor() -> None:
+    # Hooker is on a one-cell rock: the target cannot stop in front of him, so it ends on it.
+    sim = Simulation(make_map("~~~~~~~~~......", "~~.~~~~~~......", "~~~~~~~~~......"), DATA)
+    hooker = sim.spawn_hero(HOOKER, team=1, pos=Vec2(2.5, 1.5))
+    target = sim.spawn_hero(DUMMY, team=2, pos=Vec2(11.5, 1.5))
+    sim.submit(CastCommand(hooker.id, HOOK, target.pos))
+    run_for(sim, 1.5)
+    assert target.health == 600 - 80
+    assert sim.map.grid.cell_of(target.pos) == (2, 1)
+    assert sim.map.grid.circle_clear(target.pos, target.radius)
 
 
 def test_pulled_units_cannot_act_and_lose_their_move_order() -> None:
@@ -137,3 +162,14 @@ def test_death_clears_statuses() -> None:
     sim.step()
     assert target.dead
     assert not target.speed_changes
+
+
+def test_attacks_and_casts_are_counted_for_the_client_to_animate() -> None:
+    sim, hooker, target = setup()
+    sim.submit(CastCommand(hooker.id, OVERDRIVE, hooker.pos))
+    sim.step()
+    assert (hooker.action, hooker.actions) == (Action.CAST, 1)
+    target.pos = Vec2(4.5, 5.5)
+    sim.submit(AttackCommand(hooker.id, target.id))
+    sim.step()
+    assert (hooker.action, hooker.actions) == (Action.ATTACK, 2)

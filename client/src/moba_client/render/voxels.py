@@ -2,8 +2,10 @@
 
 Each cell is a column of blocks. Its top comes from the map's height layer (and walls stand
 on top of that); its underside gets thinner towards the void, so islands and ship hulls
-taper. Only faces next to empty space are emitted, and every vertex gets an
-ambient-occlusion factor from the blocks around it (darker in corners).
+taper. On a map whose void is water, hulls, rafts and rocks go down into the sea instead
+(planks stay thin: gangplanks hang above it). Only faces next to empty space are emitted,
+and every vertex gets an ambient-occlusion factor from the blocks around it (darker in
+corners).
 World axes: x = grid x, y = up, z = grid y.
 """
 
@@ -24,6 +26,10 @@ DEEP = -40
 """Bottom of support pillars and rock spires: far down in the mist."""
 SLAB = 0.5
 """Height of a half step (decor 's')."""
+WATER_Y = -0.55
+"""Height of the sea surface, on maps whose void is water."""
+SEA_FLOOR = -3
+"""Bottom layer of hulls and rocks that stand in the water (hidden under it)."""
 
 type Block = tuple[int, int, int]
 
@@ -51,6 +57,7 @@ MATERIALS: dict[str, Material] = {
     "b": Material(Tile.BRICK, Tile.BRICK, Tile.STONE, 4, taper=True),
     "x": Material(Tile.CRATE, Tile.CRATE, Tile.BEAMS, 1),
     "l": Material(Tile.LOG_TOP, Tile.LOG_SIDE, Tile.LOG_SIDE, 1, wall_height=2),
+    "k": Material(Tile.PLANKS, Tile.DARK_PLANKS, Tile.DARK_PLANKS, 1, wall_height=2),
 }
 DEFAULT_FLOOR = "g"
 DEFAULT_WALL = "b"
@@ -96,7 +103,9 @@ class BlockWorld:
         for ch in set(self.look.materials) - {EMPTY}:
             if ch not in MATERIALS:
                 raise MapError(f"unknown material {ch!r} (known: {''.join(MATERIALS)})")
+        self.water = self.look.void == "water"
         self._void_distance = self._distances_to_void()
+        self._void_levels = self._levels_over_void()
         self._columns = {
             (x, z): c
             for z in range(self.grid.height)
@@ -108,10 +117,16 @@ class BlockWorld:
         return self._columns.get((x, z))
 
     def surface(self, x: float, z: float) -> float:
-        """Height units stand at, at a point on the ground."""
+        """Height units stand at, at a point on the ground.
+
+        Over the void, the level of the nearest floor: what a unit dragged across it, or a
+        projectile flying over it, stays at.
+        """
         cx, cz = int(np.floor(x)), int(np.floor(z))
-        if not self.grid.in_bounds(cx, cz) or self.grid.cell(cx, cz) is Cell.VOID:
+        if not self.grid.in_bounds(cx, cz):
             return 0.0
+        if self.grid.cell(cx, cz) is Cell.VOID:
+            return float(self._void_levels[cz][cx])
         level = float(self.look.level(cx, cz))
         return level + SLAB if self.look.prop(cx, cz) == "s" else level
 
@@ -119,6 +134,11 @@ class BlockWorld:
         """Layer index of the top block of a column, or None if the column is empty."""
         c = self._columns.get((x, z))
         return c.top if c else None
+
+    def in_water(self, x: int, z: int) -> bool:
+        """True if the column reaches down into the sea (the water foams around it)."""
+        c = self._columns.get((x, z))
+        return self.water and c is not None and c.bottom < WATER_Y
 
     def solid(self, x: int, y: int, z: int) -> bool:
         c = self._columns.get((x, z))
@@ -148,8 +168,11 @@ class BlockWorld:
         if cell is Cell.VOID:
             if prop != "R":
                 return None
-            top = -3 - (x * 7 + z * 13) % 4  # rock spires rise to different depths
             stone = MATERIALS["b"]
+            if self.water:  # rocks just out of the sea
+                top = -((x * 7 + z * 13) % 2)
+                return Column(top, SEA_FLOOR, top, stone, None, 1, spire=True)
+            top = -3 - (x * 7 + z * 13) % 4  # rock spires rise to different depths
             return Column(top, DEEP, top, stone, None, 1, spire=True)
         surface = self.look.level(x, z) - 1
         ground = self._ground_material(x, z)
@@ -159,7 +182,9 @@ class BlockWorld:
             wall = MATERIALS[_or(self.look.material(x, z), DEFAULT_WALL)]
             top = surface + wall.wall_height
         thickness = ground.depth
-        if ground.taper:
+        if ground.taper and self.water:
+            thickness = surface - SEA_FLOOR + 1  # the hull goes down into the sea
+        elif ground.taper:
             thickness = min(thickness, 1 + self._void_distance[z][x])
         bottom = DEEP if prop == "P" else surface - thickness + 1
         return Column(top, bottom, surface, ground, wall, thickness)
@@ -179,6 +204,25 @@ class BlockWorld:
                 counts[key] = counts.get(key, 0) + 1
         best = max(sorted(counts), key=lambda k: counts[k], default=DEFAULT_FLOOR)
         return MATERIALS[best]
+
+    def _levels_over_void(self) -> list[list[int]]:
+        """For each void cell, the level of the nearest floor (spreading out from the land)."""
+        w, h = self.grid.width, self.grid.height
+        levels = [[-1] * w for _ in range(h)]
+        queue: deque[tuple[int, int]] = deque()
+        for z in range(h):
+            for x in range(w):
+                if self.grid.cell(x, z) is not Cell.VOID:
+                    levels[z][x] = self.look.level(x, z)
+                    queue.append((x, z))
+        while queue:
+            x, z = queue.popleft()
+            for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nx, nz = x + dx, z + dz
+                if 0 <= nx < w and 0 <= nz < h and levels[nz][nx] < 0:
+                    levels[nz][nx] = levels[z][x]
+                    queue.append((nx, nz))
+        return [[max(level, 0) for level in row] for row in levels]
 
     def _distances_to_void(self) -> list[list[int]]:
         """Steps (8 directions) from each cell to the nearest void or map edge."""

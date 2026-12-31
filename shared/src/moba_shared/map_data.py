@@ -5,6 +5,7 @@ Format:
     name = "Test Arena"
     modes = ["arena"]
     teams = 2           # optional: players are split into this many teams (0 = free-for-all)
+    void = "water"      # optional, visual only: what `~` cells look like ("sky" by default)
     layout = '''
     #####
     #...#
@@ -22,7 +23,9 @@ Format:
     x = 4.0
     y = 2.0
 
-Layout characters: `.` floor, `#` wall, `~` void, `o` obstacle. Row 0 is y = 0.
+Layout characters: `.` floor, `#` wall, `~` void, `o` obstacle. Row 0 is y = 0. Nobody can
+walk on the void; projectiles fly over it, and pulls drag units across it when they land on
+floor. Whether it is a sky abyss or the sea changes only how it looks.
 
 Optional visual layers, the same size as the layout. Only the client draws them; game logic
 never looks at them (height is visual only):
@@ -48,6 +51,8 @@ LAYOUT_CHARS = {".": Cell.FLOOR, "#": Cell.WALL, "~": Cell.VOID, "o": Cell.OBSTA
 EMPTY = "."
 """In the visual layers: the default material, no decor, or height 0."""
 
+VOIDS = ("sky", "water")
+"""What the void can look like (the first is the default)."""
 SPAWN_CLEARANCE = 0.45
 """A spawn point must leave this much room around it."""
 MAX_TEAMS = 8
@@ -90,6 +95,7 @@ class MapLook:
     heights: bytes
     materials: str
     decor: str
+    void: str = VOIDS[0]
 
     def level(self, cx: int, cy: int) -> int:
         """Surface level of a cell, in blocks (0 outside the map)."""
@@ -151,6 +157,7 @@ def parse_map(text: str) -> MapData:
         bytes(int(ch) if ch != EMPTY else 0 for ch in _layer(doc, "heights", grid, digits=True)),
         _layer(doc, "materials", grid),
         _layer(doc, "decor", grid),
+        _void(doc),
     )
     normalized = text.replace("\r\n", "\n").encode()  # same hash whatever the line endings
     content_hash = hashlib.sha256(normalized).hexdigest()[:16]
@@ -193,6 +200,13 @@ def _layer(doc: dict[str, Any], key: str, grid: Grid, digits: bool = False) -> s
     if not out.isascii() or not out.isprintable():
         raise MapError(f"{key!r} may only contain printable ASCII characters")
     return out
+
+
+def _void(doc: dict[str, Any]) -> str:
+    void = doc.get("void", VOIDS[0])
+    if void not in VOIDS:
+        raise MapError(f"'void' must be one of {', '.join(VOIDS)}")
+    return void
 
 
 def _parse_spawn(table: dict[str, Any], grid: Grid, teams: int) -> SpawnPoint:

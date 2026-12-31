@@ -33,6 +33,8 @@ class UnitView:
     max_health: int = 1
     resources: tuple[ResourceState, ...] = ()
     shield: int = 0
+    action: int = 0
+    """UnitState.action: changes when the unit starts an attack or a cast."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +157,7 @@ def _view_at(u: UnitState, pos: Vec2, facing: float) -> UnitView:
         max_health=u.max_health,
         resources=u.resources,
         shield=u.shield,
+        action=u.action,
     )
 
 

@@ -10,23 +10,27 @@ import numpy as np
 from pyglm import glm
 
 from moba_client.interpolation import ProjectileView, UnitView
+from moba_client.render.animation import AnimState, UnitAnimator
 from moba_client.render.camera import Camera
 from moba_client.render.hero_model import (
     MAX_PARTS,
     WRECKS,
+    Frame,
     Part,
     WalkAnimator,
     model_for,
     part_color,
     part_emissive,
     pose,
+    pose_frame,
 )
 from moba_client.render.postfx import PostFX
 from moba_client.render.props import Light, Props, build_props
 from moba_client.render.shadows import ShadowMap
 from moba_client.render.textures import build_atlas
 from moba_client.render.ui_atlas import UV, UiAtlas
-from moba_client.render.voxels import FACES, BlockWorld, build_terrain
+from moba_client.render.voxels import FACES, WATER_Y, BlockWorld, build_terrain
+from moba_client.render.water import SEA_MARGIN, SHORE_TEXELS, shore_distances
 from moba_shared.effects import Visual
 from moba_shared.geometry import Vec2
 from moba_shared.map_data import MapData
@@ -37,6 +41,9 @@ FOG_COLOR = (0.42, 0.50, 0.66)
 """sRGB colour of the pale mist just below the floor."""
 VOID_COLOR = (0.08, 0.12, 0.26)
 """sRGB colour of the abyss far below (and the background)."""
+SEA_HAZE = (0.50, 0.70, 0.78)
+SEA_DEEP = (0.12, 0.34, 0.46)
+"""On water maps, the mist and the far colour (FOG_COLOR and VOID_COLOR on sky maps)."""
 SUN_DIR = glm.normalize(glm.vec3(0.55, 1.0, 0.35))
 SUN_COLOR = (1.55, 1.25, 0.92)
 AMBIENT = (0.20, 0.24, 0.36)
@@ -148,9 +155,13 @@ def _cube_vertices() -> bytes:
 
 
 class Renderer:
+    _fog = FOG_COLOR
+    _void = VOID_COLOR
+    """The mist and far colours of the current map (sky or sea)."""
+
     def __init__(self, ctx: moderngl.Context) -> None:
         self.ctx = ctx
-        self.walk = WalkAnimator()
+        self.walk, self.animator = WalkAnimator(), UnitAnimator()
         self.unit_kinds: tuple[str, ...] = ()
         """GameData.unit_kinds, to turn UnitView.kind indexes into model names."""
         self.structure_kinds: frozenset[str] = frozenset()
@@ -160,6 +171,8 @@ class Renderer:
         """(unit id, sRGB colour): the unit under the cursor, drawn with a rim of that colour."""
         self.flash: dict[int, float] = {}
         """Unit id -> 0..1: how white it is drawn (just took a hit)."""
+        self.frames: dict[int, Frame] = {}
+        """Unit id -> an animation frame drawn instead of its walk (render/animation.py)."""
         self._time = 0.0
         self._heights: dict[int, float] = {}
         self._terrain_prog = self._program("terrain")
@@ -169,6 +182,9 @@ class Renderer:
         self._ui_prog = self._program("ui")
         self._shadow_terrain_prog = self._program("shadow_terrain", "shadow")
         self._shadow_unit_prog = self._program("shadow_unit", "shadow")
+        self._water_prog = self._program("water")
+        self._water_vao: moderngl.VertexArray | None = None
+        self._shore: moderngl.Texture | None = None
         self.shadows = ShadowMap(ctx)
         self.post = PostFX(ctx, _shader)
 
@@ -198,20 +214,26 @@ class Renderer:
         self._props = Props([], [])
         quad = ctx.buffer(np.array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1], "f4").tobytes())
         self._decal_vao = _vertex_array(ctx, self._decal_prog, [(quad, "2f", "in_quad")])
-        corners = ctx.buffer(np.array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], "f4").tobytes())
-        self._rects = ctx.buffer(reserve=MAX_RECTS * RECT_FLOATS * 4, dynamic=True)
-        self._ui_vao = _vertex_array(
-            ctx,
-            self._ui_prog,
-            [
-                (corners, "2f", "in_corner"),
-                (self._rects, "4f 4f 4f 1f/i", "i_rect", "i_uv", "i_color", "i_sweep"),
-            ],
-        )
+        self._rects, self._ui_vao = self._ui_quads()
         self._ui_atlas: moderngl.Texture | None = None
         self._white: UV = (0.0, 0.0, 0.0, 0.0)
         self._portraits: dict[int, tuple[moderngl.Texture, moderngl.Framebuffer]] = {}
         self._portrait_keys: dict[tuple[str | None, int, bool], int] = {}
+
+    def _ui_quads(self) -> tuple[moderngl.Buffer, moderngl.VertexArray]:
+        """The instance buffer of UI rectangles and the VAO that draws them."""
+        ctx = self.ctx
+        corners = ctx.buffer(np.array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], "f4").tobytes())
+        rects = ctx.buffer(reserve=MAX_RECTS * RECT_FLOATS * 4, dynamic=True)
+        vao = _vertex_array(
+            ctx,
+            self._ui_prog,
+            [
+                (corners, "2f", "in_corner"),
+                (rects, "4f 4f 4f 1f/i", "i_rect", "i_uv", "i_color", "i_sweep"),
+            ],
+        )
+        return rects, vao
 
     def _box_vaos(
         self, instances: moderngl.Buffer
@@ -239,12 +261,18 @@ class Renderer:
             self._terrain_shadow_vao,
             self._props_vao,
             self._props_shadow_vao,
+            self._water_vao,
+            self._shore,
         ):
             if old is not None:
                 old.release()
-        self._props_vao = self._props_shadow_vao = None
+        self._props_vao = self._props_shadow_vao = self._water_vao = self._shore = None
         self._heights = {}
         self.world = BlockWorld(map_data)
+        self._fog, self._void = FOG_COLOR, VOID_COLOR
+        if self.world.water:
+            self._fog, self._void = SEA_HAZE, SEA_DEEP
+            self._set_sea(map_data)
         vertices = self.ctx.buffer(build_terrain(map_data).tobytes())
         self._terrain_vao = _vertex_array(
             self.ctx,
@@ -262,6 +290,24 @@ class Renderer:
             buffer = self.ctx.buffer(bytes(data))
             self._props_vao, self._props_shadow_vao = self._box_vaos(buffer)
         self.shadows.fit(map_data.grid.width, map_data.grid.height, SUN_DIR)
+
+    def _set_sea(self, map_data: MapData) -> None:
+        """The water plane, and the texture that tells it where to foam."""
+        assert self.world is not None
+        w, h = map_data.grid.width, map_data.grid.height
+        shore = shore_distances(self.world)
+        self._shore = self.ctx.texture(
+            (w * SHORE_TEXELS, h * SHORE_TEXELS), 1, shore.tobytes(), dtype="f4"
+        )
+        self._shore.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        self._shore.repeat_x = self._shore.repeat_y = False
+        x0, z0, x1, z1 = -SEA_MARGIN, -SEA_MARGIN, w + SEA_MARGIN, h + SEA_MARGIN
+        quad = np.array([x0, z0, x1, z1, x1, z0, x0, z0, x0, z1, x1, z1], "f4")  # faces up
+        self._water_vao = _vertex_array(
+            self.ctx, self._water_prog, [(self.ctx.buffer(quad.tobytes()), "2f", "in_pos")]
+        )
+        _write(self._water_prog, "u_map_size", struct.pack("2f", w, h))
+        _write(self._water_prog, "u_water_y", struct.pack("f", WATER_Y))
 
     def ground_height(self, x: float, z: float) -> float:
         return self.world.surface(x, z) if self.world else 0.0
@@ -339,7 +385,7 @@ class Renderer:
         assert scene is not None
         light_vp = self.shadows.view_proj.to_bytes()
         scene.use()
-        scene.clear(*_linear(VOID_COLOR), 1.0)
+        scene.clear(*_linear(self._void), 1.0)
         ctx.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
         view_proj = camera.view_proj().to_bytes()
         eye = camera.eye().to_bytes()
@@ -351,14 +397,14 @@ class Renderer:
         positions += bytes(16 * (MAX_LIGHTS - len(lights)))
         colors += bytes(12 * (MAX_LIGHTS - len(lights)))
         self.shadows.texture.use(1)
-        for prog in (self._terrain_prog, self._unit_prog):
+        for prog in (self._terrain_prog, self._unit_prog, self._water_prog):
             _write(prog, "u_view_proj", view_proj)
             _write(prog, "u_eye", eye)
             _write(prog, "u_sun_dir", SUN_DIR.to_bytes())
             _write(prog, "u_sun_color", struct.pack("3f", *SUN_COLOR))
             _write(prog, "u_ambient", struct.pack("3f", *AMBIENT))
-            _write(prog, "u_fog_color", struct.pack("3f", *_linear(FOG_COLOR)))
-            _write(prog, "u_void_color", struct.pack("3f", *_linear(VOID_COLOR)))
+            _write(prog, "u_fog_color", struct.pack("3f", *_linear(self._fog)))
+            _write(prog, "u_void_color", struct.pack("3f", *_linear(self._void)))
             _write(prog, "u_shadow_map", struct.pack("i", 1))
             _write(prog, "u_light_view_proj", light_vp)
             _write(prog, "u_shadow_texel", struct.pack("f", self.shadows.texel))
@@ -371,6 +417,11 @@ class Renderer:
             self._atlas.use(0)
             _write(self._terrain_prog, "u_atlas", struct.pack("i", 0))
             self._terrain_vao.render()
+        if self._water_vao is not None and self._shore is not None:
+            self._shore.use(2)
+            _write(self._water_prog, "u_shore", struct.pack("i", 2))
+            _write(self._water_prog, "u_time", struct.pack("f", self._time))
+            self._water_vao.render()
         if self._props_vao is not None:
             self._props_vao.render(instances=len(self._props.boxes))
         if self._instance_count:
@@ -511,27 +562,24 @@ class Renderer:
         self, units: list[UnitView], projectiles: list[ProjectileView], dt: float
     ) -> None:
         """Pose every unit and projectile into the instance buffer."""
-        self.walk.forget_except({u.id for u in units})
+        present = {u.id for u in units}
+        self.walk.forget_except(present)
+        self.animator.forget_except(present)
         data = bytearray()
         rims = bytearray()
         count = rim_count = 0
         for u in units:
-            kind = self._kind(u)
-            structure = kind in self.structure_kinds
-            if u.dead and not (structure and kind in WRECKS):
+            posed = self._unit_pose(u, dt)
+            if posed is None:
                 continue
-            parts = WRECKS[kind or ""] if u.dead else model_for(kind)
+            parts, matrices = posed
             if count + len(parts) > MAX_INSTANCES:
                 break
-            swing = 0.0 if structure else self.walk.update(u.id, u.pos.x, u.pos.y, dt)
-            facing = 0.0 if structure else u.facing
             y = self.unit_height(u.id, u.pos)
             color = team_color(u.team)
             flash = self.flash.get(u.id, 0.0)
             rim = None if u.dead else self._rim(u)
-            for part, matrix in zip(
-                parts, pose(parts, u.pos.x, u.pos.y, facing, swing, y), strict=True
-            ):
+            for part, matrix in zip(parts, matrices, strict=True):
                 r, g, b = part_color(part, color)
                 if flash > 0:
                     r, g, b = r + (1 - r) * flash, g + (1 - g) * flash, b + (1 - b) * flash
@@ -551,6 +599,30 @@ class Renderer:
             self._outlines.write(bytes(rims))
         self._instance_count = count
         self._outline_count = rim_count
+
+    def _unit_pose(self, u: UnitView, dt: float) -> tuple[tuple[Part, ...], list[glm.mat4]] | None:
+        """A unit's parts and their matrices; None if it is not drawn (a hero dead a while).
+
+        Structures stand still (or lie in ruins); heroes play what the animator picks, unless
+        `frames` says otherwise (the inspector).
+        """
+        kind = self._kind(u)
+        y = self.unit_height(u.id, u.pos)
+        x, z = u.pos.x, u.pos.y
+        if kind in self.structure_kinds:
+            if u.dead and kind not in WRECKS:
+                return None
+            parts = WRECKS[kind or ""] if u.dead else model_for(kind)
+            return parts, pose(parts, x, z, 0.0, 0.0, y)
+        parts = model_for(kind)
+        swing = self.walk.update(u.id, x, z, dt)
+        frame = self.frames.get(u.id)
+        if frame is None:
+            state = AnimState(u.dead, bool(u.flags & UNIT_STUNNED), u.action)
+            frame = self.animator.frame(u.id, parts, state, swing, self._time)
+        if frame is None:
+            return None
+        return parts, pose_frame(parts, x, z, u.facing, frame, y)
 
     def _rim(self, u: UnitView) -> bytes | None:
         """Outline of a unit: only the one under the cursor has one."""

@@ -28,6 +28,7 @@ from moba_shared.effects import (
 from moba_shared.geometry import Vec2
 from moba_shared.grid import Cell
 from moba_shared.units import (
+    Action,
     AttackModifier,
     DamageOverTimeStatus,
     EventKind,
@@ -101,6 +102,7 @@ def cast(sim: "Simulation", unit: Unit, slot_index: int, target: Vec2) -> bool:
         pool.value -= ability.cost[res]
     slot.ready_at = sim.time + ability.cooldown
     unit.facing = direction.angle()
+    unit.act(Action.CAST)
     ctx = CastContext(unit.id, unit.team, unit.pos, point, direction)
     run_effects(sim, ability.effects, ctx)
     return True
@@ -470,6 +472,7 @@ def update_attack(sim: "Simulation", unit: Unit) -> None:
     if sim.time >= unit.attack_ready_at:
         unit.attack_ready_at = sim.time + attack.interval
         unit.windup_until = sim.time + attack.windup
+        unit.act(Action.ATTACK)
         if attack.windup <= 0:
             unit.windup_until = None
             _release_attack(sim, unit, target)
@@ -520,8 +523,8 @@ def update_dash(sim: "Simulation", unit: Unit) -> bool:
             break
         step = min(budget, PROJECTILE_STEP, distance)
         nxt = unit.pos + offset * (step / distance)
-        if not sim.map.grid.circle_clear(nxt, unit.radius):
-            break  # hit a wall or the edge of the void
+        if not sim.map.grid.circle_clear(nxt, unit.radius, over_void=unit.forced):
+            break  # hit a wall, or the edge of the void (pulled units are dragged across)
         unit.pos = nxt
         unit.facing = offset.angle()
         budget -= step
@@ -529,9 +532,26 @@ def update_dash(sim: "Simulation", unit: Unit) -> bool:
         return True
     unit.dash_to = None
     unit.forced = False
+    _land(sim, unit)
     if unit.move_goal is not None:
         unit.path = sim.path_for(unit, unit.move_goal)
     return False
+
+
+def _land(sim: "Simulation", unit: Unit) -> None:
+    """Nobody is left over the void: a unit dragged out there goes to the nearest floor."""
+    grid = sim.map.grid
+    if grid.circle_clear(unit.pos, unit.radius):
+        return
+    cell = grid.nearest_walkable_cell(unit.pos)
+    if cell is None:
+        return
+    cx, cy = cell  # the point of that cell closest to where the unit was, fully inside it
+    margin = min(unit.radius + 0.01, 0.5)
+    unit.pos = Vec2(
+        min(max(unit.pos.x, cx + margin), cx + 1 - margin),
+        min(max(unit.pos.y, cy + margin), cy + 1 - margin),
+    )
 
 
 # --- Projectiles --------------------------------------------------------------------------

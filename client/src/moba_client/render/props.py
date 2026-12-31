@@ -96,17 +96,32 @@ def build_props(world: BlockWorld, team_colors: list[Color]) -> Props:
                 case "b":
                     _barrel(props, cx, base, cz)
                 case "M":
-                    _mast(props, cx, base, cz)
+                    _mast(props, cx, base, cz, _lengthwise(world, x, z))
                 case "W":
-                    _wheel(props, cx, base, cz)
+                    _wheel(props, cx, base, cz, _lengthwise(world, x, z))
                 case "S":
                     _bowsprit(props, x, base, cz)
                 case digit if digit.isdigit():
                     _banner(props, cx, base, cz, team_colors[int(digit) % len(team_colors)])
                 case _:
                     pass  # unknown decor: draw nothing rather than fail
-    _sparkles(world, props)
+    if not world.water:
+        _sparkles(world, props)
     return props
+
+
+def _lengthwise(world: BlockWorld, x: int, z: int) -> float:
+    """Yaw that turns an x-facing prop along the ship it stands on: the longer way the
+    deck runs through this cell."""
+    grid = world.grid
+
+    def run(dx: int, dz: int) -> int:
+        n, nx, nz = 0, x + dx, z + dz
+        while grid.in_bounds(nx, nz) and grid.cell(nx, nz) is not Cell.VOID:
+            n, nx, nz = n + 1, nx + dx, nz + dz
+        return n
+
+    return 0.0 if run(1, 0) + run(-1, 0) >= run(0, 1) + run(0, -1) else math.pi / 2
 
 
 def _railings(world: BlockWorld, props: Props) -> None:
@@ -177,24 +192,35 @@ def _barrel(props: Props, x: float, y: float, z: float) -> None:
     props.boxes.append(box((x, y + 0.77, z), (0.5, 0.03, 0.5), DARK_WOOD))
 
 
-def _mast(props: Props, x: float, y: float, z: float) -> None:
-    """A mast with its sails furled on the yards (the ship is docked)."""
+def _turned(x: float, z: float, yaw: float, dx: float, dz: float) -> tuple[float, float]:
+    """(x, z) moved by an offset given for a prop facing +x, turned by yaw."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    return x + dx * c + dz * s, z - dx * s + dz * c
+
+
+def _mast(props: Props, x: float, y: float, z: float, yaw: float = 0.0) -> None:
+    """A mast with its sails furled on the yards across the ship (it is docked)."""
     height = 6.5  # any taller and it hides too much of the deck behind it
     props.boxes.append(box((x, y + height / 2, z), (0.34, height, 0.34), WOOD))
     for h, span in ((2.2, 5.6), (4.0, 4.4), (5.6, 3.2)):
-        props.boxes.append(box((x, y + h, z), (0.18, 0.18, span), DARK_WOOD))
-        props.boxes.append(box((x + 0.12, y + h - 0.2, z), (0.34, 0.3, span - 0.5), CLOTH))
+        props.boxes.append(box((x, y + h, z), (0.18, 0.18, span), DARK_WOOD, yaw=yaw))
+        sx, sz = _turned(x, z, yaw, 0.12, 0.0)
+        props.boxes.append(box((sx, y + h - 0.2, sz), (0.34, 0.3, span - 0.5), CLOTH, yaw=yaw))
     props.boxes.append(box((x, y + height - 0.6, z), (1.1, 0.25, 1.1), DARK_WOOD))
-    props.boxes.append(box((x, y + height + 0.35, z - 0.4), (0.04, 0.4, 0.8), (0.8, 0.2, 0.2)))
+    fx, fz = _turned(x, z, yaw, 0.0, -0.4)
+    flag = (0.04, 0.4, 0.8)
+    props.boxes.append(box((fx, y + height + 0.35, fz), flag, (0.8, 0.2, 0.2), yaw=yaw))
 
 
-def _wheel(props: Props, x: float, y: float, z: float) -> None:
+def _wheel(props: Props, x: float, y: float, z: float, yaw: float = 0.0) -> None:
     props.boxes.append(box((x, y + 0.45, z), (0.16, 0.9, 0.16), DARK_WOOD))
+    sx, sz = _turned(x, z, yaw, -0.12, 0.0)
     for i in range(4):  # spokes, in the plane facing the stern
         props.boxes.append(
-            box((x - 0.12, y + 0.95, z), (0.05, 0.9, 0.07), WOOD, pitch=i * math.pi / 4)
+            box((sx, y + 0.95, sz), (0.05, 0.9, 0.07), WOOD, yaw=yaw, pitch=i * math.pi / 4)
         )
-    props.boxes.append(box((x - 0.14, y + 0.95, z), (0.08, 0.2, 0.2), GOLD))
+    hx, hz = _turned(x, z, yaw, -0.14, 0.0)
+    props.boxes.append(box((hx, y + 0.95, hz), (0.08, 0.2, 0.2), GOLD, yaw=yaw))
 
 
 def _bowsprit(props: Props, x: int, y: float, z: float) -> None:

@@ -27,6 +27,24 @@ def test_every_map_file_loads() -> None:
         load_map(f)
 
 
+def test_shipyard_is_four_ships_on_the_water() -> None:
+    m = load_map(DATA / "maps" / "shipyard.toml")
+    assert m.look.void == "water"
+    assert m.teams == 2
+    assert sorted(s.team or 0 for s in m.spawns) == [0] * 5 + [1] * 5
+    # Turned a quarter turn about the middle, the layout is the same: fair for every ship.
+    n = m.grid.width
+    assert m.grid.height == n
+    for y in range(n):
+        for x in range(n):
+            assert m.grid.cell(x, y) is m.grid.cell(n - 1 - y, x)
+
+
+def test_the_void_looks_like_sky_unless_the_map_says_water() -> None:
+    assert parse_map('name = "x"\nlayout = "..."').look.void == "sky"
+    assert parse_map('name = "x"\nlayout = "..."\nvoid = "water"').look.void == "water"
+
+
 @pytest.mark.parametrize(
     ("text", "message"),
     [
@@ -36,6 +54,7 @@ def test_every_map_file_loads() -> None:
         ('name = "x"\nlayout = "#.#"\n[[spawns]]\nx = 0.5\ny = 0.5', "not on open floor"),
         ('name = "x"\nlayout = "..."\nmodes = "arena"', "must be a list"),
         ("name = ", "invalid TOML"),
+        ('name = "x"\nlayout = "..."\nvoid = "lava"', "'void'"),
     ],
 )
 def test_invalid_maps_are_rejected(text: str, message: str) -> None:

@@ -17,12 +17,15 @@ from moba_client.render.voxels import (
     AO_LEVELS,
     DEEP,
     MATERIALS,
+    SEA_FLOOR,
     SLAB,
     VERTEX_FLOATS,
+    WATER_Y,
     BlockWorld,
     MapError,
     build_terrain,
 )
+from moba_client.render.water import SHORE_TEXELS, shore_distances
 from moba_shared.geometry import Vec2
 
 
@@ -69,6 +72,44 @@ def test_pillars_and_spires_reach_down_into_the_mist() -> None:
     pillar, spire = world.column(0, 0), world.column(1, 0)
     assert pillar is not None and pillar.bottom == DEEP
     assert spire is not None and spire.top < -2  # far below the floor
+
+
+def test_on_water_hulls_reach_into_the_sea_but_planks_hang_above_it() -> None:
+    world = BlockWorld(make_map("~...~", materials=".dwp.", heights=".111.", void="water"))
+    hull, plank = world.column(1, 0), world.column(3, 0)
+    assert hull is not None and plank is not None
+    assert hull.bottom == SEA_FLOOR  # no taper on water: the side goes down into the sea
+    assert plank.bottom > WATER_Y
+    assert world.in_water(1, 0) and not world.in_water(3, 0)
+    assert not BlockWorld(make_map("~.~", materials=".w.")).in_water(1, 0)  # sky: no sea
+
+
+def test_over_the_void_units_stay_at_the_nearest_floors_height() -> None:
+    world = BlockWorld(make_map("..~~", heights="11..", void="water"))
+    assert world.surface(2.5, 0.5) == 1.0  # dragged across the water at deck height
+
+
+def test_foam_is_measured_from_the_hulls() -> None:
+    world = BlockWorld(
+        make_map("~~~~~", "~~.~~", "~~~~~", materials=".....\n..w..\n.....", void="water")
+    )
+    shore = shore_distances(world)
+    assert shore.shape == (3 * SHORE_TEXELS, 5 * SHORE_TEXELS)
+    inside = shore[1 * SHORE_TEXELS + 1, 2 * SHORE_TEXELS + 1]
+    beside = shore[1 * SHORE_TEXELS + 1, 3 * SHORE_TEXELS + 1]  # just right of the hull
+    far = shore[1 * SHORE_TEXELS + 1, 4 * SHORE_TEXELS + 3]
+    assert inside == 0.0
+    assert 0.0 < beside < far
+
+
+def test_masts_turn_across_the_ship_they_stand_on() -> None:
+    def yard_axis(*rows: str) -> str:
+        props = build_props(BlockWorld(make_map(*rows, decor="...\n.M.\n...")), [])
+        yard = max(props.boxes, key=lambda b: glm.length(glm.vec3(b.matrix[2])))  # the longest
+        return "x" if abs(yard.matrix[2].x) > abs(yard.matrix[2].z) else "z"
+
+    assert yard_axis("~~~", "...", "~~~") == "z"  # a ship running along x: yards span z
+    assert yard_axis("~.~", "~.~", "~.~") == "x"
 
 
 def test_unknown_materials_are_rejected() -> None:

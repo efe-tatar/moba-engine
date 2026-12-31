@@ -61,12 +61,16 @@ tests/
   - structures (`[[structures]]`: kind, team, position), such as turrets
   - three optional **visual layers**, each the size of the layout, that only the client reads:
     - `heights`: the surface level of each cell, in blocks
-    - `materials`: what each cell is made of (grass, cobblestone, planks, ship deck, dark wood, stone brick, crates, logs)
-    - `decor`: a prop per cell (lanterns, brazier, barrels, half steps, support pillars, masts, ship's wheel, bowsprit, rock spires in the void, team banners)
+    - `materials`: what each cell is made of (grass, cobblestone, planks, ship deck, dark wood, stone brick, crates, logs, cabin)
+    - `decor`: a prop per cell (lanterns, brazier, barrels, half steps, support pillars, masts, ship's wheel, bowsprit, rock spires in the void, team banners). Masts and wheels turn to match the ship they stand on.
+  - `void`: what the void looks like, `"sky"` (the default) or `"water"`. This changes only the look; the rules are the same.
   - later: shop points and power-up spawn points
   - which game types the map supports (normal and/or arena)
 - The client adds railings along every walkable edge that drops into the void, tapers the underside of islands and hulls, and scatters sparkles in the abyss.
+- On a water map the client draws an animated pixel-art sea: waves in flat colour bands, foam around hulls and rocks, sun glints, and shadows and lantern light on the water. Hulls, rafts and rocks go down into the sea; planks (gangplanks) hang above it.
 - **Sky Bridge** (`sky_bridge`, the default map) is a two-team map: a fort at each end, a plank bridge with two turrets per team, a stone plaza in the middle, and a docked ship you can walk onto from the plaza.
+- **Shipyard** (`shipyard`) is a two-team water map with four ships moored in a ring. Each ship's bow is tied to the next ship's side by a gangplank, and a raft with a brazier sits in the middle, joined to every ship by a narrow plank. Teams spawn on opposite ships. The layout is the same under a quarter turn, so a four-team variant would also be fair.
+- **Ruins** (`ruins`) is a dense free-for-all arena: a ruined courtyard on a floating island, crowded with short walls and crate stacks that block sight, barrels to shoot over, and small pits. It has 8 spawns and is the same under a quarter turn, so no spawn is better than another.
 
 ---
 
@@ -110,7 +114,7 @@ Resources are generic. A **resource type** (`data/resources/*.toml`) has a name 
 | `delay` | Waits, optionally shows a warning circle, then runs its effects. |
 | `damage` | Instant damage. |
 | `damage_over_time` | Total damage spread over a duration (burning...). |
-| `pull` | Drags the target to the caster's side, or with `toward = "center"` (inside an area) to the area's centre. The target can't act while being dragged, and its move order is cancelled. |
+| `pull` | Drags the target to the caster's side, or with `toward = "center"` (inside an area) to the area's centre. The target can't act while being dragged, and its move order is cancelled. Walls stop a pull; the void does not. A unit that stops over the void is put on the nearest floor, so nobody falls off the map. |
 | `speed` | Multiplies movement speed for a while (`multiplier` above 1 is faster, below 1 is slower). |
 | `stun` | The target can't move, attack or cast for a while. It keeps its orders and carries on afterwards. |
 | `empower_attack` | The next basic attack within `duration` also runs `effects` on its target. It can make the attack available right away (`reset`). |
@@ -226,6 +230,14 @@ The battlefield follows a contrast order: quiet ground, clear characters, bright
 - The server sends a `Scoreboard` message three times per second: every player (name, team, hero, kills, deaths, assists, respawn time) and the kills of the last few seconds. Damaging a hero up to 10 seconds before it dies counts as an assist.
 
 ---
+
+## 9d. Animation and the model inspector
+
+- Models are boxes with joints (`render/hero_model.py`). A `Frame` says how far each part turns about its joint, and moves the whole model (lift, lunge, tilt, tip over).
+- Clips (`render/animation.py`) turn a time into a frame: idle, walk, attack, cast, stunned, death. They work on any model without naming its parts. A part that swings when walking is an arm when its joint is high, otherwise a leg; models without arms (Yusuf) lunge to attack and rear up to cast.
+- In the game, heroes play them from what the server says. Each unit counts the attacks and casts it starts, and its snapshot carries the last one and that count in one byte (`UnitState.action`); when it changes, the client plays the clip. It is state, not an event, so a lost packet can't lose an animation, and a player who joins late doesn't replay old ones.
+- Priority: dying, then being stunned, then an attack or a cast. During an attack or a cast the legs keep walking. Otherwise a hero walks or stands, breathing. A dead hero falls on its side, lies still, then sinks out of sight before it respawns. Structures stand still and leave their wreck.
+- `uv run moba-inspect` shows heroes, structures and their wrecks, props, projectiles and every map with the game's own renderer, on an orbiting camera. Heroes play every clip, with pause, frame steps, speed and team colours.
 
 ## 10. Open questions
 

@@ -126,6 +126,10 @@ class Unit:
     empowered: AttackModifier | None = None
     shields: list[ShieldStatus] = field(default_factory=list[ShieldStatus])
     orb: Orb | None = None
+    action: int = 0
+    """The last Action this unit started (what the client animates)."""
+    actions: int = 0
+    """How many actions it has started: a new one shows as a change, even of the same kind."""
     damaged_by: dict[int, float] = field(default_factory=dict[int, float])
     """Unit id -> last time it hurt this unit (for assists)."""
 
@@ -143,6 +147,10 @@ class Unit:
 
     def shield(self) -> float:
         return sum(s.amount for s in self.shields)
+
+    def act(self, action: "Action") -> None:
+        self.action = action
+        self.actions += 1
 
 
 @dataclass(slots=True)
@@ -163,6 +171,16 @@ class LiveProjectile:
     """Basic attacks follow their target and always hit (unless it dies first)."""
     hit: set[int] = field(default_factory=set[int])
     """Units already hit (piercing projectiles hit each unit once)."""
+
+
+class Action(IntEnum):
+    """Something a unit does that the client animates."""
+
+    NONE = 0
+    ATTACK = 1
+    """A basic attack starts winding up."""
+    CAST = 2
+    """An ability is cast."""
 
 
 class EventKind(IntEnum):
