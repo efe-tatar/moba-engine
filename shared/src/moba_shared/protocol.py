@@ -16,7 +16,12 @@ MAX_PACKET_SIZE = 1200
 """Stay under typical internet MTUs so packets are never fragmented."""
 
 _HEADER = struct.Struct("<4sB")
-_UNIT_STATE = struct.Struct("<IHBBfffHHB")
+_UNIT_STATE = struct.Struct("<IHBBHHBHHHBB")
+"""Compact, so a whole battle with minion waves fits in one packet (21 bytes a unit)."""
+POS_STEPS = 64
+"""Unit positions are sent in 1/64ths of a cell (up to 1024 cells)."""
+FACING_STEPS = 256
+"""Facings are sent in 256ths of a turn."""
 _RESOURCE_STATE = struct.Struct("<BHH")
 _PROJECTILE_STATE = struct.Struct("<IIBff")
 _EVENT_STATE = struct.Struct("<IIBBffffff")
@@ -150,10 +155,32 @@ class UnitState:
     """Rounded up, so a living unit never shows 0."""
     max_health: int
     resources: tuple[ResourceState, ...] = ()
+    shield: int = 0
+    """Damage its shields can still absorb."""
+    action: int = 0
+    """The unit's last action and how many it started: Action << ACTION_BITS | count. The
+    client starts an animation whenever this changes."""
 
     @property
     def dead(self) -> bool:
         return bool(self.flags & UNIT_DEAD)
+
+
+ACTION_BITS = 6
+"""UnitState.action keeps this many bits of the action count."""
+
+
+def pack_action(action: int, count: int) -> int:
+    return (action << ACTION_BITS | count % (1 << ACTION_BITS)) & 0xFF
+
+
+def unpack_action(value: int) -> tuple[int, int]:
+    """(Action, count modulo 2**ACTION_BITS)."""
+    return value >> ACTION_BITS, value & ((1 << ACTION_BITS) - 1)
+
+
+ORB_ID_BASE = 0xF000_0000
+"""A hero's orb is sent as a projectile with id ORB_ID_BASE + the owner's unit id."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -418,6 +445,10 @@ def _write_scoreboard(w: _Writer, msg: Scoreboard) -> None:
         w.raw(_KILL_INFO.pack(k.tick, k.killer, k.victim))
 
 
+def _pos_steps(v: float) -> int:
+    return max(0, min(0xFFFF, round(v * POS_STEPS)))
+
+
 def _write_snapshot(w: _Writer, msg: Snapshot) -> None:
     w.u32(msg.tick)
     w.u32(msg.last_order_seq)
@@ -425,8 +456,10 @@ def _write_snapshot(w: _Writer, msg: Snapshot) -> None:
     for u in msg.units:
         w.raw(
             _UNIT_STATE.pack(
-                u.id, u.team, u.kind, u.flags, u.pos.x, u.pos.y, u.facing,
-                u.health, u.max_health, len(u.resources),
+                u.id, u.team, u.kind, u.flags, _pos_steps(u.pos.x), _pos_steps(u.pos.y),
+                round(u.facing / math.tau * FACING_STEPS) % FACING_STEPS,
+                min(u.health, 0xFFFF), min(u.max_health, 0xFFFF), min(u.shield, 0xFFFF),
+                u.action & 0xFF, len(u.resources),
             )
         )  # fmt: skip
         for r in u.resources:
@@ -488,11 +521,16 @@ class _Reader:
             raise ProtocolError("invalid UTF-8") from None
 
     def unit_state(self) -> UnitState:
-        uid, team, kind, flags, x, y, facing, hp, max_hp, n = self._unpack(_UNIT_STATE)
+        uid, team, kind, flags, x, y, facing, hp, max_hp, shield, action, n = self._unpack(
+            _UNIT_STATE
+        )
         resources = tuple(self.resource_state() for _ in range(int(n)))
+        turn = int(facing) / FACING_STEPS
+        angle = math.tau * (turn - 1 if turn > 0.5 else turn)  # back to -pi..pi
+        pos = Vec2(int(x) / POS_STEPS, int(y) / POS_STEPS)
         return UnitState(
-            int(uid), int(team), int(kind), int(flags), self._vec(x, y),
-            _finite(float(facing)), int(hp), int(max_hp), resources,
+            int(uid), int(team), int(kind), int(flags), pos, angle,
+            int(hp), int(max_hp), resources, int(shield), int(action),
         )  # fmt: skip
 
     def resource_state(self) -> ResourceState:

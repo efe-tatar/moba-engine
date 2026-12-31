@@ -3,15 +3,15 @@ name = "Yusuf"
 abilities = ["yusuf_fire_spit", "yusuf_scorch", "yusuf_hop", "yusuf_ember_rain"]
 
 [stats]
-health = 600
+health = 580
 health_regen = 2.0      # per second
 move_speed = 3.8        # cells per second
 radius = 0.4
 
 [attack]
 range = 5.5             # cells
-damage = 55
-interval = 0.9          # seconds between attacks
+damage = 50
+interval = 0.95         # seconds between attacks
 windup = 0.25           # seconds before the fireball leaves
 projectile_speed = 15   # leave out for melee
 visual = "fireball"

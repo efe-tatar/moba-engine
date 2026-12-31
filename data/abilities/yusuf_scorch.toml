@@ -16,4 +16,4 @@ visual = "flame"
 
   [[effects.effects]]
   type = "damage"
-  amount = 90
+  amount = 85

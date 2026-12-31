@@ -59,14 +59,21 @@ tests/
   - `teams`: how many teams players are split into (0 = free-for-all)
   - spawn points, each for one team or for anyone
   - structures (`[[structures]]`: kind, team, position), such as turrets
+  - training dummies (`[[dummies]]`: kind, team, position), on open floor
+  - lanes (`[[lanes]]`: `points`, a list of `[x, y]` points from team 0's end to team 1's), on two-team maps only. Minions walk lanes in straight lines, so every stretch between two points must be clear of walls and obstacles, with 0.4 cells to spare on each side
+  - minion waves (`[minions]`: `kind`, `first_wave` and `every` in seconds, `per_wave` from 1 to 12), on a map with lanes
   - three optional **visual layers**, each the size of the layout, that only the client reads:
     - `heights`: the surface level of each cell, in blocks
-    - `materials`: what each cell is made of (grass, cobblestone, planks, ship deck, dark wood, stone brick, crates, logs)
-    - `decor`: a prop per cell (lanterns, brazier, barrels, half steps, support pillars, masts, ship's wheel, bowsprit, rock spires in the void, team banners)
+    - `materials`: what each cell is made of (grass, cobblestone, planks, ship deck, dark wood, stone brick, crates, logs, cabin)
+    - `decor`: a prop per cell (lanterns, brazier, barrels, half steps, support pillars, masts, ship's wheel, bowsprit, rock spires in the void, team banners). Masts and wheels turn to match the ship they stand on.
+  - `void`: what the void looks like, `"sky"` (the default) or `"water"`. This changes only the look; the rules are the same.
   - later: shop points and power-up spawn points
   - which game types the map supports (normal and/or arena)
 - The client adds railings along every walkable edge that drops into the void, tapers the underside of islands and hulls, and scatters sparkles in the abyss.
-- **Sky Bridge** (`sky_bridge`, the default map) is a two-team map: a fort at each end, a plank bridge with two turrets per team, a stone plaza in the middle, and a docked ship you can walk onto from the plaza.
+- On a water map the client draws an animated pixel-art sea: waves in flat colour bands, foam around hulls and rocks, sun glints, and shadows and lantern light on the water. Hulls, rafts and rocks go down into the sea; planks (gangplanks) hang above it.
+- **Sky Bridge** (`sky_bridge`, the default map) is a two-team map: a fort at each end, a plank bridge with two turrets per team, an open stone plaza in the middle, and a docked ship you can walk onto from the plaza. One straight lane runs from fort to fort, a cell and a half beside the turrets; a wave of 6 knights leaves each fort at 10 s, then every 25 s.
+- **Shipyard** (`shipyard`) is a two-team water map with four ships moored in a ring. Each ship's bow is tied to the next ship's side by a gangplank, and a raft with a brazier sits in the middle, joined to every ship by a narrow plank. Teams spawn on opposite ships. The layout is the same under a quarter turn, so a four-team variant would also be fair.
+- **Ruins** (`ruins`) is a dense free-for-all arena: a ruined courtyard on a floating island, crowded with short walls and crate stacks that block sight, barrels to shoot over, and small pits. It has 8 spawns and is the same under a quarter turn, so no spawn is better than another.
 
 ---
 
@@ -76,7 +83,9 @@ tests/
 - A **unit** is something in the world: a hero, minion, turret, mob or projectile. A player *controls* at most one hero unit.
 - Keeping these two separate is what makes hero switching possible: the old hero unit is removed and a new one is created for the same player. Gold and items stay with the player.
 - **Teams:** a team is an id. Free-for-all means each player has their own team. On team maps the server puts each new player in the smallest team, and they spawn and respawn at their team's spawns.
-- **Structures** (`data/structures/`) are units that never move: health, a radius and an optional basic attack. A turret shoots the nearest enemy hero in range and stays on its target while that target stays in range. Structures cannot be stunned, slowed or pulled. A destroyed structure stays as a wreck.
+- **Structures** (`data/structures/`) are units that never move: health, a radius and an optional basic attack. A turret stays on its target while that target stays in range. For a new one it takes an enemy hero who just hurt an allied hero in range, else the nearest minion, else the nearest hero. An ally's call for help also pulls it off its current target. Structures cannot be stunned, slowed or pulled. A destroyed structure stays as a wreck.
+- **Training dummies** (`data/dummies/`) are for trying heroes out. A dummy never moves on its own and cannot die: its health stops at 1. It can be hit, slowed, stunned and pulled like a hero, and turrets ignore it. Once nothing has touched it for `reset_after` seconds, it heals to full and goes back to its spot. The Training map has one dummy for each team.
+- **Minions** (`data/minions/`: health, radius, speed, `sight`, `leash` and a basic attack) come out of both ends of every lane in waves, one after another, and walk the lane in single file towards the enemy's end. A minion heads for the point of the lane one cell past the closest one, so it keeps to the line and, after a fight, a pull or a push, walks straight back onto it. It waits while the minion ahead of it is closer than 0.9 cells. A minion locks onto the first enemy that comes within `sight` and fights it until it dies or gets more than `leash` cells away; then it walks back onto its lane and on. It goes for enemy minions first, then structures, then heroes; a minion locked onto a hero switches as soon as an enemy minion or structure comes within sight. If an enemy hero hurts an allied hero nearby (in the last 1.5 s, within 1.5 × sight), the minion drops what it is doing and goes for that hero. Minions push each other apart; fighting ones push partly sideways, so a column that meets the enemy fans out around it instead of queueing. Dead minions are removed after 3 s. The first minion is the **Knight**: a small armoured soldier with a sword, a shield and a tabard in its team's colour.
 
 ---
 
@@ -101,27 +110,35 @@ Resources are generic. A **resource type** (`data/resources/*.toml`) has a name 
 | Effect | What it does |
 |---|---|
 | `projectile` | Flies in the cast direction; stops at the first enemy or passes through (`pierce`). Walls stop it, void does not. Runs `on_hit` effects. |
-| `area` | Circle or cone, at the target point or around the caster. Runs its effects on every enemy inside. |
+| `area` | Circle or cone, at the target point, around the caster or around the caster's orb (`at = "target" / "caster" / "orb"`). Runs its effects on every enemy inside. |
+| `zone` | An area that stays for `duration` (at the same places as `area`) and, every `interval`, runs `allies` effects on allies inside (the caster included) and `enemies` effects on enemies inside. Short status durations make them wear off soon after leaving. |
+| `orb_move` | Sends the caster's orb flying to the target point, where it stays. |
+| `orb_attach` | Sends the caster's orb to the ally nearest the target point (else to the caster), where it sticks; its `effects` run on that ally. |
+| `shield` | Absorbs `amount` damage before health does, for `duration`. Shows as a white segment on the health bar. |
 | `dash` | Moves the caster in a straight line to the target point; walls and void stop it. |
 | `delay` | Waits, optionally shows a warning circle, then runs its effects. |
 | `damage` | Instant damage. |
 | `damage_over_time` | Total damage spread over a duration (burning...). |
-| `pull` | Drags the target to the caster's side. The target can't act while being dragged, and its move order is cancelled. |
+| `pull` | Drags the target to the caster's side, or with `toward = "center"` (inside an area) to the area's centre. The target can't act while being dragged, and its move order is cancelled. Walls stop a pull; the void does not. A unit that stops over the void is put on the nearest floor, so nobody falls off the map. |
 | `speed` | Multiplies movement speed for a while (`multiplier` above 1 is faster, below 1 is slower). |
 | `stun` | The target can't move, attack or cast for a while. It keeps its orders and carries on afterwards. |
 | `empower_attack` | The next basic attack within `duration` also runs `effects` on its target. It can make the attack available right away (`reset`). |
 
-**Who an effect applies to:** inside `on_hit` or `area`, effects hit the unit concerned. At the top level of an ability, status effects (`speed`, `stun`, `empower_attack`) apply to the caster, and damage needs a target. Chains such as "fast, then slow" use `delay`.
+**Who an effect applies to:** inside `on_hit` or `area`, effects hit the unit concerned. At the top level of an ability, status effects (`speed`, `stun`, `empower_attack`, `shield`) apply to the caster, and damage needs a target. Chains such as "fast, then slow" use `delay`.
 
 Data files are checked strictly: unknown keys, wrong types and references to missing abilities or resources are errors that name the file and the place.
 
 ### Heroes
 
+Balance, roughly: Hooker is the tank who has to walk in (780 health, melee, a 13 s hook); Yusuf hits hardest from range but is the most fragile per range (580 health, 5.5 range); Büşra (560 health) trades damage for control and shields. Ultimates have 45 to 55 s cooldowns. A turret (3000 health) hits for 140 every 1.2 s, so diving one under fire costs a hero most of their health in a few seconds. A knight (300 health, 20 damage per second) matters in a group, not alone.
+
 | Hero | Id | Style | Status |
 |---|---|---|---|
 | **Yusuf** | `yusuf` | Fire drake pup, ranged. Q Fire Spit (projectile + burn), W Scorch (cone), E Hop (dash), R Ember Rain (delayed area). | Playable |
-| **Hooker** | `hooker` | Heavy steam robot, melee. Q Hook (projectile + pull), W Overdrive (speed boost, then a slow), E Power Punch (next attack: bonus damage + stun), R Shockwave (damage + slow around himself). | Playable |
-| **Zalim Büşra** | `zalim_busra` | Mid-range mage with a controllable orb; her abilities act where the orb is. | Next (needs the orb, shields, allies) |
+| **Hooker** | `hooker` | Hulking deep-sea fish with a huge anchor in his fist, melee. Q Hook (the anchor is thrown, then pulls), W Overdrive (speed boost, then a slow), E Power Punch (next attack: bonus damage + stun), R Shockwave (damage + slow around himself). | Playable |
+| **Zalim Büşra** | `zalim_busra` | Sorceress with an orb, ranged. Q Fling (the orb flies to a spot and stays), W Ripple (damage around the orb, then a zone that speeds allies and slows enemies), E Guard (the orb sticks to an ally or herself and shields them), R Implosion (damage around the orb, enemies dragged to its centre). | Playable |
+
+**Orbs.** A hero with an `[orb]` section (`leash`, `return_speed`) has an orb. It starts stuck to its owner and moves with whoever it sticks to. It flies back to its owner when she walks more than `leash` cells from it while it rests, when the ally holding it dies or wanders off that far, and when she respawns. Orbs float, so walls do not stop them. Snapshots send it like a projectile with id `ORB_ID_BASE + owner`; its visual says whether it is held (`orb_held`, drawn circling the holder) or not (`orb`).
 
 ---
 
@@ -205,11 +222,29 @@ The **server is its own program**. On LAN, one friend runs it next to their own 
 - **Ability icons** are 16x16 pixel art in `data/icons/<ability id>.toml` (a palette and one character per pixel). Ability files have a `description` for the tooltip.
 - **Bottom panel:** a live 3D portrait of your hero, the four abilities with the key label for your keyboard layout, a clockwise cooldown sweep with the seconds left, the cost under each slot (dimmed when you cannot pay it), and health and resource bars with numbers. Hovering an ability shows its name, cost, cooldown and description.
 - **Top:** team kills either side of the game clock (or just the clock in free-for-all), your K/D/A, and a kill feed that fades after a few seconds.
-- **Over units:** player names above health bars (green you, blue allies, red enemies).
+- **Over units:** player names above health bars (green you, blue allies, red enemies). Bars have a notch every 100 health (500 on structures), and the chunk just lost stays pale for a moment, then drains. "Stunned" or "Slowed" shows under the bar.
+
+## 9c. Readability
+
+The battlefield follows a contrast order: quiet ground, clear characters, bright effects.
+
+- **Ground:** floor textures keep about half their contrast, slightly darker and less saturated. Decorative fire glows less than spells.
+- **Heroes** wear their own colours (Yusuf orange, Hooker mustard), so you can tell who is who. The team shows in the ring under your hero and in the health bar colour.
+- **Hover:** the unit under the cursor gets a rim: red for an enemy, blue for a teammate. An enemy wins over a teammate, so a red rim always means "a right-click attacks this". Nothing else is outlined.
+- **Hits:** a unit that takes a hit flashes white for a moment, and the damage floats up from it (red when it is you, green for heals). Small ticks such as burns pool into one number and do not flash. All of this is worked out on the client from health changes.
+- **Danger:** areas that are about to be hit pulse red and fill up until they go off. Walking within 3 cells of an enemy turret's range shows its circle, stronger as you get closer and tinted once you are inside.
 - **Tab (hold):** the scoreboard, by team, with each player's portrait, hero, K/D/A and respawn timer.
 - The server sends a `Scoreboard` message three times per second: every player (name, team, hero, kills, deaths, assists, respawn time) and the kills of the last few seconds. Damaging a hero up to 10 seconds before it dies counts as an assist.
 
 ---
+
+## 9d. Animation and the model inspector
+
+- Models are boxes with joints (`render/hero_model.py`). A `Frame` says how far each part turns about its joint, and moves the whole model (lift, lunge, tilt, tip over).
+- Clips (`render/animation.py`) turn a time into a frame: idle, walk, attack, cast, stunned, death. They work on any model without naming its parts. A part that swings when walking is an arm when its joint is high, otherwise a leg; models without arms (Yusuf) lunge to attack and rear up to cast.
+- In the game, heroes play them from what the server says. Each unit counts the attacks and casts it starts, and its snapshot carries the last one and that count in one byte (`UnitState.action`); when it changes, the client plays the clip. It is state, not an event, so a lost packet can't lose an animation, and a player who joins late doesn't replay old ones.
+- Priority: dying, then being stunned, then an attack or a cast. During an attack or a cast the legs keep walking. Otherwise a hero walks or stands, breathing. A dead hero falls on its side, lies still, then sinks out of sight before it respawns. Structures stand still and leave their wreck.
+- `uv run moba-inspect` shows heroes, structures and their wrecks, props, projectiles and every map with the game's own renderer, on an orbiting camera. Heroes and minions play every clip, with pause, frame steps, speed and team colours.
 
 ## 10. Open questions
 

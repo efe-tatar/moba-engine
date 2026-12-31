@@ -1,3 +1,4 @@
+import math
 import struct
 
 import pytest
@@ -51,12 +52,13 @@ MESSAGES: list[Message] = [
                 1,
                 UNIT_STUNNED | UNIT_SLOWED,
                 Vec2(3.5, 4.25),
-                1.5,
+                math.pi / 2,  # a whole number of facing steps
                 550,
                 600,
                 (ResourceState(1, 300, 400),),
             ),
             UnitState(2, 0, 0, UNIT_DEAD, Vec2(0, 0), 0, 0, 600),
+            UnitState(3, 1, 3, 0, Vec2(1, 1), 0, 400, 540, (), shield=160, action=0x83),
         ),
         (ProjectileState(7, 1, 1, Vec2(2.5, 2.5)),),
         (EventState(8, 98, 1, 3, Vec2(1, 2), 2.25, 0.5, 1.25, 0.5),),
@@ -103,3 +105,13 @@ def test_oversized_packets_cannot_be_encoded() -> None:
     units = tuple(UnitState(i, 0, 0, 0, Vec2(0, 0), 0, 1, 1) for i in range(100))
     with pytest.raises(ProtocolError, match="exceeds"):
         encode(Snapshot(1, 0, units))
+
+
+def test_unit_positions_and_facing_are_rounded_to_small_steps() -> None:
+    unit = UnitState(1, 1, 1, 0, Vec2(10.01, 3.333), 1.0, 100, 100)
+    decoded = decode(encode(Snapshot(1, 0, (unit,))))
+    assert isinstance(decoded, Snapshot)
+    (got,) = decoded.units
+    assert got.pos.x == pytest.approx(10.01, abs=1 / 128)
+    assert got.pos.y == pytest.approx(3.333, abs=1 / 128)
+    assert got.facing == pytest.approx(1.0, abs=math.pi / 256)

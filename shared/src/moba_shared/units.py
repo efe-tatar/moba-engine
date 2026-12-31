@@ -40,6 +40,44 @@ class SpeedStatus:
 
 
 @dataclass(slots=True)
+class ShieldStatus:
+    amount: float
+    """Damage it can still absorb."""
+    until: float
+
+
+@dataclass(slots=True)
+class Orb:
+    """A hero's orb. It sticks to a unit, flies somewhere, or rests where it landed."""
+
+    owner: int
+    pos: Vec2
+    leash: float
+    """If the owner gets this far from the resting orb, it flies back to them."""
+    return_speed: float
+    attached: int | None = None
+    """Unit it sticks to (moves with it)."""
+    flying_to: Vec2 | None = None
+    follow: int | None = None
+    """Unit it flies towards; it sticks to it on arrival."""
+    speed: float = 0.0
+    """Speed of the current flight."""
+
+
+@dataclass(slots=True)
+class LiveZone:
+    team: int
+    caster: int
+    center: Vec2
+    radius: float
+    until: float
+    next_at: float
+    interval: float
+    allies: tuple[Effect, ...]
+    enemies: tuple[Effect, ...]
+
+
+@dataclass(slots=True)
 class AttackModifier:
     """Extra effects for the next basic attack."""
 
@@ -66,6 +104,16 @@ class Unit:
     hero: str | None = None
     structure: str | None = None
     """Structure id for turrets and the like: they never move and shrug off crowd control."""
+    dummy: str | None = None
+    """Dummy id for training dummies: they cannot die, and go back to `home` when left alone."""
+    home: Vec2 | None = None
+    minion: str | None = None
+    """Minion id for lane soldiers: they walk `lane` and fight what they meet."""
+    lane: tuple[Vec2, ...] = ()
+    """A minion's waypoints, in the order it walks them (towards the enemy's end)."""
+    died_at: float = 0.0
+    disturbed_at: float = 0.0
+    """Last time it was hurt, or was still stunned, slowed, burning or being moved."""
     max_health: float = 100.0
     health: float = 100.0
     health_regen: float = 0.0
@@ -86,6 +134,12 @@ class Unit:
     speed_changes: list[SpeedStatus] = field(default_factory=list[SpeedStatus])
     stunned_until: float = 0.0
     empowered: AttackModifier | None = None
+    shields: list[ShieldStatus] = field(default_factory=list[ShieldStatus])
+    orb: Orb | None = None
+    action: int = 0
+    """The last Action this unit started (what the client animates)."""
+    actions: int = 0
+    """How many actions it has started: a new one shows as a change, even of the same kind."""
     damaged_by: dict[int, float] = field(default_factory=dict[int, float])
     """Unit id -> last time it hurt this unit (for assists)."""
 
@@ -100,6 +154,13 @@ class Unit:
 
     def stunned(self, now: float) -> bool:
         return now < self.stunned_until
+
+    def shield(self) -> float:
+        return sum(s.amount for s in self.shields)
+
+    def act(self, action: "Action") -> None:
+        self.action = action
+        self.actions += 1
 
 
 @dataclass(slots=True)
@@ -120,6 +181,16 @@ class LiveProjectile:
     """Basic attacks follow their target and always hit (unless it dies first)."""
     hit: set[int] = field(default_factory=set[int])
     """Units already hit (piercing projectiles hit each unit once)."""
+
+
+class Action(IntEnum):
+    """Something a unit does that the client animates."""
+
+    NONE = 0
+    ATTACK = 1
+    """A basic attack starts winding up."""
+    CAST = 2
+    """An ability is cast."""
 
 
 class EventKind(IntEnum):

@@ -151,7 +151,8 @@ def test_snapshot_has_health_resources_and_own_abilities(server: GameServer) -> 
     (unit,) = snap.units
     data = server.data
     assert data.unit_kinds[unit.kind - 1] == "yusuf"
-    assert (unit.health, unit.max_health) == (600, 600)
+    hp = data.heroes["yusuf"].health
+    assert (unit.health, unit.max_health) == (hp, hp)
     assert [data.resource_ids[r.resource] for r in unit.resources] == ["mana"]
     abilities = [data.ability_ids[a.ability] for a in snap.me.abilities]
     assert abilities == list(data.heroes["yusuf"].abilities)
@@ -163,7 +164,8 @@ def test_cast_order_uses_the_ability_and_reports_the_cooldown(server: GameServer
     send(server, ALICE, ClientInput(0, 1, (CastOrder(0, Vec2(20.5, 2.5)),)))
     (snap,) = snapshots_for(server, ALICE)
     assert snap.projectiles
-    assert snap.me.abilities[0].cooldown_left == pytest.approx(5.0, abs=0.1)
+    cooldown = server.data.abilities["yusuf_fire_spit"].cooldown
+    assert snap.me.abilities[0].cooldown_left == pytest.approx(cooldown, abs=0.1)
     assert snap.units[0].resources[0].value == 360
 
 

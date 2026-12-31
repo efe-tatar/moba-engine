@@ -4,15 +4,24 @@ It never reads the clock, does no I/O and uses no randomness of its own, so the 
 commands always give the same result. That makes it easy to test and to run on the server.
 """
 
-from moba_shared import combat
+from moba_shared import combat, minions
 from moba_shared.commands import AttackCommand, CastCommand, Command, MoveCommand, StopCommand
 from moba_shared.constants import TICK_DT
 from moba_shared.effects import Effect, Visual
-from moba_shared.game_data import GameData, HeroDef, StructureDef
+from moba_shared.game_data import DummyDef, GameData, HeroDef, MinionDef, StructureDef
 from moba_shared.geometry import Vec2
 from moba_shared.map_data import MapData
 from moba_shared.pathfinding import find_path
-from moba_shared.units import AbilitySlot, EventKind, LiveProjectile, Pool, Unit, VisualEvent
+from moba_shared.units import (
+    AbilitySlot,
+    EventKind,
+    LiveProjectile,
+    LiveZone,
+    Orb,
+    Pool,
+    Unit,
+    VisualEvent,
+)
 
 EVENT_LIFETIME_TICKS = 30
 """Visual events are kept this long so every client gets them, even after packet loss."""
@@ -28,12 +37,17 @@ class Simulation:
         self.tick = 0
         self.units: dict[int, Unit] = {}
         self.projectiles: dict[int, LiveProjectile] = {}
+        self.zones: list[LiveZone] = []
         self.events: list[VisualEvent] = []
         self.deaths: list[tuple[int, int]] = []
         """(unit, killer) pairs from the last step."""
         self._pending: list[Command] = []
         self._scheduled: list[tuple[float, int, tuple[Effect, ...], combat.CastContext]] = []
         self._next_id = 1
+        self.waves_sent = 0
+        """Minion waves started so far."""
+        self.minion_queue: list[tuple[float, int, int]] = []
+        """Minions still to come out of a wave: (time, team, lane index), soonest first."""
 
     @property
     def time(self) -> float:
@@ -61,6 +75,8 @@ class Simulation:
         unit.attack = hero.attack
         unit.pools = [Pool(p.resource, p.start, p.max, p.regen, p.start) for p in hero.pools]
         unit.slots = [AbilitySlot(a) for a in hero.abilities]
+        if hero.orb is not None:
+            unit.orb = Orb(unit.id, pos, hero.orb.leash, hero.orb.return_speed, attached=unit.id)
         return unit
 
     def spawn_structure(self, structure: StructureDef, team: int, pos: Vec2) -> Unit:
@@ -72,6 +88,23 @@ class Simulation:
         self.units[unit.id] = unit
         return unit
 
+    def spawn_dummy(self, dummy: DummyDef, team: int, pos: Vec2) -> Unit:
+        """A training dummy: it stands where it is put, and comes back there."""
+        unit = self.spawn_unit(team, pos, radius=dummy.radius, speed=0.0)
+        unit.dummy = dummy.id
+        unit.max_health = unit.health = dummy.health
+        unit.home = pos
+        return unit
+
+    def spawn_minion(self, minion: MinionDef, team: int, pos: Vec2, lane: tuple[Vec2, ...]) -> Unit:
+        """A lane soldier that walks `lane` (its points, in walking order)."""
+        unit = self.spawn_unit(team, pos, radius=minion.radius, speed=minion.move_speed)
+        unit.minion = minion.id
+        unit.max_health = unit.health = minion.health
+        unit.attack = minion.attack
+        unit.lane = lane
+        return unit
+
     def respawn(self, unit_id: int, pos: Vec2) -> None:
         unit = self.units[unit_id]
         unit.dead = False
@@ -79,6 +112,9 @@ class Simulation:
         unit.health = unit.max_health
         unit.damaged_by.clear()
         unit.path.clear()
+        if unit.orb is not None:  # the orb comes back with its owner
+            unit.orb.pos, unit.orb.attached = pos, unit.id
+            unit.orb.flying_to = unit.orb.follow = None
         for pool in unit.pools:
             pool.value = pool.start
 
@@ -126,6 +162,7 @@ class Simulation:
         for command in self._pending:
             self._apply(command)
         self._pending.clear()
+        minions.update_waves(self)
 
         for unit in list(self.units.values()):
             if not unit.dead:
@@ -137,17 +174,14 @@ class Simulation:
             combat.run_effects(self, effects, ctx)
 
         for unit in list(self.units.values()):
-            if unit.dead:
-                continue
-            if combat.update_dash(self, unit):
-                continue
-            if unit.stunned(self.time):
-                continue  # keeps its orders and carries on once the stun ends
-            if unit.structure is not None:
-                self._pick_structure_target(unit)
-            combat.update_attack(self, unit)
-            if unit.windup_until is None:
-                self._move(unit)
+            if not unit.dead:
+                self._act(unit)
+        minions.separate(self)
+
+        for unit in list(self.units.values()):
+            if unit.orb is not None and not unit.dead:
+                combat.update_orb(self, unit)
+        self.zones = [z for z in self.zones if combat.update_zone(self, z)]
 
         for projectile in list(self.projectiles.values()):
             if not combat.update_projectile(self, projectile):
@@ -155,6 +189,20 @@ class Simulation:
 
         self.tick += 1
         self.events = [e for e in self.events if e.tick > self.tick - EVENT_LIFETIME_TICKS]
+
+    def _act(self, unit: Unit) -> None:
+        """A living unit's turn: dash, or attack and walk."""
+        if combat.update_dash(self, unit):
+            return
+        if unit.stunned(self.time):
+            return  # keeps its orders and carries on once the stun ends
+        if unit.structure is not None:
+            self._pick_structure_target(unit)
+        elif unit.minion is not None:
+            minions.think(self, unit)
+        combat.update_attack(self, unit)
+        if unit.windup_until is None:
+            self._move(unit)
 
     def _apply(self, command: Command) -> None:
         unit = self.living(command.unit_id)
@@ -180,7 +228,9 @@ class Simulation:
                 combat.cast(self, unit, slot, target)
 
     def _pick_structure_target(self, unit: Unit) -> None:
-        """Turrets keep shooting their target while it stays in range, else the nearest enemy."""
+        """Turrets keep shooting their target while it stays in range. A new target is an
+        enemy hero who just hurt an allied hero in range, else the nearest minion, else the
+        nearest hero. An ally's call for help also pulls a turret off its target."""
         if unit.attack is None:
             return
         reach = unit.attack.range
@@ -188,16 +238,28 @@ class Simulation:
         def in_range(other: Unit) -> bool:
             return unit.pos.distance_to(other.pos) <= reach + other.radius
 
+        callers = minions.hero_attackers(self, unit.team, unit.pos, reach)
         current = self.living(unit.attack_target)
-        if current is not None and in_range(current):
+        if current is not None and in_range(current) and (not callers or current.id in callers):
             return
         enemies = [
             u for u in self.units.values()
-            if not u.dead and u.team != unit.team and u.structure is None and in_range(u)
+            if not u.dead and u.team != unit.team and in_range(u)
+            and u.structure is None and u.dummy is None
         ]  # fmt: skip
-        nearest = min(enemies, key=lambda u: (unit.pos.distance_to(u.pos), u.id), default=None)
-        unit.attack_target = nearest.id if nearest else None
-        unit.windup_until = None  # a new target (or none): start the next shot afresh
+        best = min(
+            enemies,
+            key=lambda u: (
+                u.id not in callers,
+                u.minion is None,
+                unit.pos.distance_to(u.pos),
+                u.id,
+            ),
+            default=None,
+        )
+        if best is None or best.id != unit.attack_target:
+            unit.windup_until = None  # a new target (or none): start the next shot afresh
+        unit.attack_target = best.id if best else None
 
     def _move(self, unit: Unit) -> None:
         budget = unit.current_speed() * self.dt

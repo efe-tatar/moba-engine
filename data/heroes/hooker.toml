@@ -1,17 +1,17 @@
-# Heavy steam robot. Melee: hooks enemies in and punches them.
+# A hulking deep-sea fish with a huge anchor. Melee: hooks enemies in and punches them.
 name = "Hooker"
 abilities = ["hooker_hook", "hooker_overdrive", "hooker_power_punch", "hooker_shockwave"]
 
 [stats]
-health = 700
-health_regen = 2.5
-move_speed = 3.4
+health = 780
+health_regen = 3.0
+move_speed = 3.5
 radius = 0.42
 
 [attack]
 range = 1.2             # melee: leave out projectile_speed
-damage = 62
-interval = 1.1
+damage = 64
+interval = 1.05
 windup = 0.2
 
 [resources.mana]

@@ -1,7 +1,7 @@
 # Q: a fast gob of fire that hits the first enemy and leaves it burning.
 name = "Fire Spit"
 description = "A fast gob of fire. The first enemy hit takes damage and keeps burning."
-cooldown = 5
+cooldown = 6
 cost = { mana = 40 }
 targeting = "direction"
 range = 9
@@ -15,7 +15,7 @@ visual = "fire_spit"
 
   [[effects.on_hit]]
   type = "damage"
-  amount = 70
+  amount = 65
 
   [[effects.on_hit]]
   type = "damage_over_time"

@@ -10,6 +10,11 @@ from numpy.typing import NDArray
 
 TILE = 16
 ATLAS_TILES = 16
+FLOOR_CONTRAST = 0.55
+"""Floors keep this much of their pixel-to-pixel contrast: the ground stays quiet so units
+stand out (the first rule of a readable battlefield)."""
+FLOOR_BRIGHTNESS = 0.88
+FLOOR_SATURATION = 0.85
 """Tiles per atlas row; the atlas is ATLAS_TILES * TILE pixels wide and TILE high."""
 
 type Image = NDArray[np.uint8]
@@ -37,18 +42,18 @@ def build_atlas() -> Image:
     """RGBA atlas, row 0 = top of the image."""
     rng = np.random.default_rng(1234)
     tiles = {
-        Tile.GRASS_TOP: _grass_top(rng),
+        Tile.GRASS_TOP: _floor(_grass_top(rng)),
         Tile.GRASS_SIDE: _grass_side(rng),
         Tile.DIRT: _dirt(rng),
         Tile.STONE: _edged(_stone(rng), 0.88),
         Tile.BRICK: _brick(rng),
-        Tile.PLANKS: _planks(rng, (176, 132, 84)),
+        Tile.PLANKS: _floor(_planks(rng, (176, 132, 84))),
         Tile.DARK_PLANKS: _planks(rng, (98, 68, 46)),
-        Tile.COBBLE: _cobble(rng),
+        Tile.COBBLE: _floor(_cobble(rng)),
         Tile.CRATE: _crate(rng),
         Tile.LOG_SIDE: _log_side(rng),
         Tile.LOG_TOP: _log_top(rng),
-        Tile.DECK: _planks(rng, (150, 108, 70), vertical=True),
+        Tile.DECK: _floor(_planks(rng, (150, 108, 70), vertical=True)),
         Tile.BEAMS: _edged(_planks(rng, (78, 56, 40)), 0.8),
     }
     atlas = np.zeros((TILE, TILE * ATLAS_TILES, 4), dtype=np.uint8)
@@ -67,6 +72,15 @@ def tile_uv(tile: Tile) -> tuple[float, float, float, float]:
 def _noisy(rng: np.random.Generator, base: tuple[int, int, int], spread: float) -> Pixels:
     shade = rng.uniform(-spread, spread, (TILE, TILE, 1))
     return np.array(base, dtype=np.float64) * (1.0 + shade)
+
+
+def _floor(img: Pixels) -> Pixels:
+    """Calm a walkable texture: less contrast, a little darker and less saturated."""
+    mean = img.reshape(-1, 3).mean(axis=0)
+    out = mean + (img - mean) * FLOOR_CONTRAST
+    grey = out.mean(axis=2, keepdims=True)
+    out = grey + (out - grey) * FLOOR_SATURATION
+    return out * FLOOR_BRIGHTNESS
 
 
 def _edged(img: Pixels, factor: float) -> Pixels:

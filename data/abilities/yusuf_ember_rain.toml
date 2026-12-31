@@ -1,7 +1,7 @@
 # R: marks an area; a second later, burning embers rain down on it.
 name = "Ember Rain"
 description = "Marks an area. A second later, burning embers rain down on it."
-cooldown = 40
+cooldown = 45
 cost = { mana = 100 }
 targeting = "point"
 range = 10
@@ -18,4 +18,4 @@ warning_radius = 2.2
 
     [[effects.effects.effects]]
     type = "damage"
-    amount = 200
+    amount = 180

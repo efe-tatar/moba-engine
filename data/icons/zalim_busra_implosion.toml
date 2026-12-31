@@ -1,0 +1,26 @@
+# Ability icon: Arrows rushing into the orb.
+# 16x16 pixels; "." is transparent.
+pixels = """
+a..............a
+.aa..........aa.
+.aaa........aaa.
+..aa........aa..
+....a......a....
+......vvvv......
+.....vpwwpv.....
+.....vpwppv.....
+.....vppppv.....
+.....vppppv.....
+......vvvv......
+....a......a....
+..aa........aa..
+.aaa........aaa.
+.aa..........aa.
+a..............a
+"""
+
+[palette]
+v = "#3c1660"
+p = "#d06cf5"
+w = "#ffe2ff"
+a = "#f07ad8"

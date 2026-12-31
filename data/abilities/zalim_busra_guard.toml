@@ -1,0 +1,16 @@
+# E: the orb flies to an ally (the one under the cursor, else Büşra) and shields them.
+name = "Guard"
+description = "The orb flies to an ally (or to Büşra herself) and sticks to them. They get a shield for 3 seconds."
+cooldown = 9
+cost = { mana = 60 }
+targeting = "point"
+range = 7
+
+[[effects]]
+type = "orb_attach"
+speed = 16
+
+  [[effects.effects]]
+  type = "shield"
+  amount = 140
+  duration = 3

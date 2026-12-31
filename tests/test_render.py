@@ -2,27 +2,42 @@
 
 import math
 
+import numpy as np
 import pytest
 from helpers import make_map
 from pyglm import glm
 
 from moba_client.interpolation import ProjectileView, UnitView
 from moba_client.render.camera import Camera
-from moba_client.render.hero_model import DRAKE, HUMANOID, WalkAnimator, model_for, pose
+from moba_client.render.hero_model import (
+    DRAKE,
+    HUMANOID,
+    MODELS,
+    WRECKS,
+    Part,
+    WalkAnimator,
+    model_for,
+    pose,
+)
 from moba_client.render.props import build_props
 from moba_client.render.renderer import Decal, Rect, Renderer
+from moba_client.render.skins import PAINT, SKIN_TILES, TINT, build_skins, tile_index
+from moba_client.render.skins import TILE as SKIN_TILE
 from moba_client.render.textures import ATLAS_TILES, TILE, build_atlas
 from moba_client.render.ui_atlas import UiAtlas
 from moba_client.render.voxels import (
     AO_LEVELS,
     DEEP,
     MATERIALS,
+    SEA_FLOOR,
     SLAB,
     VERTEX_FLOATS,
+    WATER_Y,
     BlockWorld,
     MapError,
     build_terrain,
 )
+from moba_client.render.water import SHORE_TEXELS, shore_distances
 from moba_shared.geometry import Vec2
 
 
@@ -69,6 +84,44 @@ def test_pillars_and_spires_reach_down_into_the_mist() -> None:
     pillar, spire = world.column(0, 0), world.column(1, 0)
     assert pillar is not None and pillar.bottom == DEEP
     assert spire is not None and spire.top < -2  # far below the floor
+
+
+def test_on_water_hulls_reach_into_the_sea_but_planks_hang_above_it() -> None:
+    world = BlockWorld(make_map("~...~", materials=".dwp.", heights=".111.", void="water"))
+    hull, plank = world.column(1, 0), world.column(3, 0)
+    assert hull is not None and plank is not None
+    assert hull.bottom == SEA_FLOOR  # no taper on water: the side goes down into the sea
+    assert plank.bottom > WATER_Y
+    assert world.in_water(1, 0) and not world.in_water(3, 0)
+    assert not BlockWorld(make_map("~.~", materials=".w.")).in_water(1, 0)  # sky: no sea
+
+
+def test_over_the_void_units_stay_at_the_nearest_floors_height() -> None:
+    world = BlockWorld(make_map("..~~", heights="11..", void="water"))
+    assert world.surface(2.5, 0.5) == 1.0  # dragged across the water at deck height
+
+
+def test_foam_is_measured_from_the_hulls() -> None:
+    world = BlockWorld(
+        make_map("~~~~~", "~~.~~", "~~~~~", materials=".....\n..w..\n.....", void="water")
+    )
+    shore = shore_distances(world)
+    assert shore.shape == (3 * SHORE_TEXELS, 5 * SHORE_TEXELS)
+    inside = shore[1 * SHORE_TEXELS + 1, 2 * SHORE_TEXELS + 1]
+    beside = shore[1 * SHORE_TEXELS + 1, 3 * SHORE_TEXELS + 1]  # just right of the hull
+    far = shore[1 * SHORE_TEXELS + 1, 4 * SHORE_TEXELS + 3]
+    assert inside == 0.0
+    assert 0.0 < beside < far
+
+
+def test_masts_turn_across_the_ship_they_stand_on() -> None:
+    def yard_axis(*rows: str) -> str:
+        props = build_props(BlockWorld(make_map(*rows, decor="...\n.M.\n...")), [])
+        yard = max(props.boxes, key=lambda b: glm.length(glm.vec3(b.matrix[2])))  # the longest
+        return "x" if abs(yard.matrix[2].x) > abs(yard.matrix[2].z) else "z"
+
+    assert yard_axis("~~~", "...", "~~~") == "z"  # a ship running along x: yards span z
+    assert yard_axis("~.~", "~.~", "~.~") == "x"
 
 
 def test_unknown_materials_are_rejected() -> None:
@@ -139,7 +192,8 @@ def test_zoom_stays_in_range() -> None:
 
 
 def test_hero_faces_its_walking_direction() -> None:
-    for parts, body in ((HUMANOID, 2), (DRAKE, 4)):
+    for parts in (HUMANOID, DRAKE):
+        body = next(i for i, part in enumerate(parts) if part.swing == 0)  # after the limbs
         for facing in (0.0, math.pi / 2, -2.0):
             matrices = pose(parts, 0.0, 0.0, facing, 0.0)
             # Unit cube's +x face centre, in world space: the front of the body.
@@ -210,6 +264,10 @@ def test_renderer_draws_a_frame() -> None:
             Decal(1.5, 1.5, 2.0, (1, 0.5, 0), 0.6, 0.1, 0.6, 0.3, 0.6),
         ]
         renderer.draw(camera, units, projectiles, decals, 1 / 60)
+        assert renderer._outline_count == 0  # pyright: ignore[reportPrivateUsage]
+        renderer.highlight, renderer.flash = (4, (0.9, 0.25, 0.2)), {2: 0.7}
+        renderer.draw(camera, units, projectiles, decals, 1 / 60)
+        assert renderer._outline_count > 0  # pyright: ignore[reportPrivateUsage]
         renderer.set_ui_atlas(UiAtlas({}))
         portrait = renderer.portrait("hooker", 1, live=True)
         assert renderer.portrait("hooker", 1, live=True) == portrait  # kept, redrawn
@@ -222,3 +280,30 @@ def test_renderer_draws_a_frame() -> None:
         assert renderer.ctx.error == "GL_NO_ERROR"
     finally:
         glfw.terminate()
+
+
+def test_skins_tint_or_paint_every_pixel() -> None:
+    atlas = build_skins()
+    assert atlas.shape == (SKIN_TILE, SKIN_TILE * len(SKIN_TILES), 4)
+    assert set(np.unique(atlas[:, :, 3])) <= {TINT, PAINT}
+    face = atlas[
+        :, SKIN_TILES["face_witch"] * SKIN_TILE : (SKIN_TILES["face_witch"] + 1) * SKIN_TILE
+    ]
+    assert (face[:, :, 3] == PAINT).sum() > 20  # eyes, fringe, lips are painted
+
+
+def test_every_model_part_uses_a_known_skin() -> None:
+    for parts in (*MODELS.values(), HUMANOID, *WRECKS.values()):
+        for part in parts:
+            for name in (part.texture, part.front):
+                assert not name or name in SKIN_TILES, name
+            assert tile_index(part.texture) >= -1
+
+
+def test_a_tilted_part_turns_about_its_own_centre() -> None:
+    part = Part((1.0, 0.1, 0.1), (0.5, 1.0, 0.0), 0.0, 0.0, "iron", tilt=math.pi / 2)
+    (m,) = pose((part,), 0.0, 0.0, 0.0, 0.0)
+    centre: glm.vec4 = m * glm.vec4(0.0, 0.0, 0.0, 1.0)
+    tip: glm.vec4 = m * glm.vec4(0.5, 0.0, 0.0, 1.0)  # its front end now points up
+    assert (centre.x, centre.y) == pytest.approx((0.5, 1.0))
+    assert (tip.x, tip.y) == pytest.approx((0.5, 1.5))

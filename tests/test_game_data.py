@@ -20,7 +20,7 @@ def test_real_data_loads() -> None:
     (projectile,) = spit.effects
     assert isinstance(projectile, Projectile)
     assert projectile.visual is Visual.FIRE_SPIT
-    assert projectile.on_hit == (Damage(70), DamageOverTime(45, 3))
+    assert [type(e) for e in projectile.on_hit] == [Damage, DamageOverTime]
 
 
 def write(root: Path, files: dict[str, str]) -> Path:

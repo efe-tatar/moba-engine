@@ -1,0 +1,8 @@
+# A straw training dummy: hit it, slow it, stun it, drag it around. It never dies, never moves
+# on its own, and heals up and goes back to its spot once it has been left alone a while.
+name = "Training Dummy"
+
+[stats]
+health = 1500
+radius = 0.4
+reset_after = 4.0

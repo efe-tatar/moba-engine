@@ -1,7 +1,7 @@
 # R: slams the ground: damages and slows everyone around.
 name = "Shockwave"
 description = "Slams the ground: damages and slows every enemy around Hooker."
-cooldown = 50
+cooldown = 45
 cost = { mana = 100 }
 targeting = "self"
 
@@ -13,7 +13,7 @@ visual = "shockwave"
 
   [[effects.effects]]
   type = "damage"
-  amount = 150
+  amount = 130
 
   [[effects.effects]]
   type = "speed"

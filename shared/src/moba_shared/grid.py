@@ -47,12 +47,17 @@ class Grid:
     def cell_center(c: CellCoord) -> Vec2:
         return Vec2(c[0] + 0.5, c[1] + 0.5)
 
-    def circle_clear(self, p: Vec2, radius: float) -> bool:
-        """True if a circle at p overlaps no unwalkable cell (touching is allowed)."""
+    def circle_clear(self, p: Vec2, radius: float, over_void: bool = False) -> bool:
+        """True if a circle at p overlaps no unwalkable cell (touching is allowed).
+
+        With over_void, void cells do not count: what a pulled unit may be dragged across.
+        """
         r2 = radius * radius
         for cy in range(math.floor(p.y - radius), math.floor(p.y + radius) + 1):
             for cx in range(math.floor(p.x - radius), math.floor(p.x + radius) + 1):
                 if self.is_walkable(cx, cy):
+                    continue
+                if over_void and self.cell(cx, cy) is Cell.VOID:
                     continue
                 nx = min(max(p.x, cx), cx + 1)
                 ny = min(max(p.y, cy), cy + 1)

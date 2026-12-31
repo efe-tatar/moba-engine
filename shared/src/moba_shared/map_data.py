@@ -5,6 +5,7 @@ Format:
     name = "Test Arena"
     modes = ["arena"]
     teams = 2           # optional: players are split into this many teams (0 = free-for-all)
+    void = "water"      # optional, visual only: what `~` cells look like ("sky" by default)
     layout = '''
     #####
     #...#
@@ -22,7 +23,24 @@ Format:
     x = 4.0
     y = 2.0
 
-Layout characters: `.` floor, `#` wall, `~` void, `o` obstacle. Row 0 is y = 0.
+    [[dummies]]
+    kind = "dummy"      # id of a file in data/dummies: a training dummy, on open floor
+    team = 1
+    x = 1.5
+    y = 1.5
+
+    [[lanes]]           # two-team maps: a path minions follow, from team 0's end to team 1's
+    points = [[1.5, 1.5], [3.5, 1.5]]
+
+    [minions]           # waves of minions down every lane, from both ends
+    kind = "knight"     # id of a file in data/minions
+    first_wave = 10.0   # seconds into the game
+    every = 25.0        # seconds between waves
+    per_wave = 6
+
+Layout characters: `.` floor, `#` wall, `~` void, `o` obstacle. Row 0 is y = 0. Nobody can
+walk on the void; projectiles fly over it, and pulls drag units across it when they land on
+floor. Whether it is a sky abyss or the sea changes only how it looks.
 
 Optional visual layers, the same size as the layout. Only the client draws them; game logic
 never looks at them (height is visual only):
@@ -48,6 +66,8 @@ LAYOUT_CHARS = {".": Cell.FLOOR, "#": Cell.WALL, "~": Cell.VOID, "o": Cell.OBSTA
 EMPTY = "."
 """In the visual layers: the default material, no decor, or height 0."""
 
+VOIDS = ("sky", "water")
+"""What the void can look like (the first is the default)."""
 SPAWN_CLEARANCE = 0.45
 """A spawn point must leave this much room around it."""
 MAX_TEAMS = 8
@@ -74,11 +94,22 @@ class SpawnPoint:
 
 
 @dataclass(frozen=True, slots=True)
-class StructurePlacement:
+class Placement:
+    """A structure or a training dummy, put on the map for a team."""
+
     kind: str
-    """Id of a structure in the game data (data/structures)."""
+    """Its id in the game data (data/structures or data/dummies)."""
     team: int
     pos: Vec2
+
+
+@dataclass(frozen=True, slots=True)
+class MinionWaves:
+    kind: str
+    """Id of a minion in the game data (data/minions)."""
+    first: float
+    every: float
+    size: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +121,7 @@ class MapLook:
     heights: bytes
     materials: str
     decor: str
+    void: str = VOIDS[0]
 
     def level(self, cx: int, cy: int) -> int:
         """Surface level of a cell, in blocks (0 outside the map)."""
@@ -118,8 +150,12 @@ class MapData:
     """Identifies the exact map contents; server and client must have the same."""
     teams: int = 0
     """Number of teams players are split into; 0 = free-for-all."""
-    structures: tuple[StructurePlacement, ...] = ()
+    structures: tuple[Placement, ...] = ()
+    dummies: tuple[Placement, ...] = ()
     look: MapLook = field(default_factory=lambda: MapLook(0, 0, b"", "", ""))
+    lanes: tuple[tuple[Vec2, ...], ...] = ()
+    """Each lane's waypoints, from team 0's end to team 1's."""
+    waves: MinionWaves | None = None
 
 
 def load_map(path: Path) -> MapData:
@@ -144,17 +180,24 @@ def parse_map(text: str) -> MapData:
         raise MapError(f"'teams' must be an integer from 0 to {MAX_TEAMS}")
     grid = _parse_layout(doc.get("layout"))
     spawns = tuple(_parse_spawn(s, grid, teams) for s in _tables(doc, "spawns"))
-    structures = tuple(_parse_structure(s, teams) for s in _tables(doc, "structures"))
+    structures = tuple(_placement(s, teams, "structure") for s in _tables(doc, "structures"))
+    dummies = tuple(_placement(s, teams, "dummy") for s in _tables(doc, "dummies"))
     look = MapLook(
         grid.width,
         grid.height,
         bytes(int(ch) if ch != EMPTY else 0 for ch in _layer(doc, "heights", grid, digits=True)),
         _layer(doc, "materials", grid),
         _layer(doc, "decor", grid),
+        _void(doc),
     )
     normalized = text.replace("\r\n", "\n").encode()  # same hash whatever the line endings
     content_hash = hashlib.sha256(normalized).hexdigest()[:16]
-    return MapData(name, tuple(modes), grid, spawns, content_hash, teams, structures, look)
+    lanes = tuple(_lane(t, grid, teams) for t in _tables(doc, "lanes"))
+    waves = _waves(doc, lanes)
+    return MapData(
+        name, tuple(modes), grid, spawns, content_hash, teams, structures, dummies, look,
+        lanes, waves,
+    )  # fmt: skip
 
 
 def _rows(text: object, key: str) -> list[str]:
@@ -195,6 +238,13 @@ def _layer(doc: dict[str, Any], key: str, grid: Grid, digits: bool = False) -> s
     return out
 
 
+def _void(doc: dict[str, Any]) -> str:
+    void = doc.get("void", VOIDS[0])
+    if void not in VOIDS:
+        raise MapError(f"'void' must be one of {', '.join(VOIDS)}")
+    return void
+
+
 def _parse_spawn(table: dict[str, Any], grid: Grid, teams: int) -> SpawnPoint:
     pos = _position(table, "spawn")
     team = table.get("team")
@@ -205,16 +255,74 @@ def _parse_spawn(table: dict[str, Any], grid: Grid, teams: int) -> SpawnPoint:
     return SpawnPoint(pos, team)
 
 
-def _parse_structure(table: dict[str, Any], teams: int) -> StructurePlacement:
+LANE_CLEARANCE = 0.4
+"""Lanes must leave this much room on each side all along, so minions can walk them straight."""
+MAX_WAVE = 12
+
+
+def _lane(table: dict[str, Any], grid: Grid, teams: int) -> tuple[Vec2, ...]:
+    if teams != 2:
+        raise MapError("lanes run between two teams: set 'teams = 2'")
+    points: object = table.get("points")
+    if not isinstance(points, list) or len(points) < 2:  # pyright: ignore[reportUnknownArgumentType]
+        raise MapError("each lane needs 'points': at least two [x, y] pairs")
+    lane: list[Vec2] = []
+    items: list[object] = points  # pyright: ignore[reportUnknownVariableType]
+    for point in items:
+        pos = _point(point)
+        if not grid.circle_clear(pos, LANE_CLEARANCE):
+            raise MapError(f"lane point ({pos.x}, {pos.y}) is not on open floor")
+        if lane and not grid.segment_clear(lane[-1], pos, LANE_CLEARANCE):
+            raise MapError(
+                f"lane from ({lane[-1].x}, {lane[-1].y}) to ({pos.x}, {pos.y}) is not clear: "
+                "minions walk lanes in straight lines"
+            )
+        lane.append(pos)
+    return tuple(lane)
+
+
+def _point(point: object) -> Vec2:
+    if isinstance(point, list) and len(point) == 2:  # pyright: ignore[reportUnknownArgumentType]
+        x, y = point  # pyright: ignore[reportUnknownVariableType]
+        if isinstance(x, int | float) and isinstance(y, int | float):
+            return Vec2(float(x), float(y))
+    raise MapError("lane points must be [x, y] pairs of numbers")
+
+
+def _waves(doc: dict[str, Any], lanes: tuple[tuple[Vec2, ...], ...]) -> MinionWaves | None:
+    table: object = doc.get("minions")
+    if table is None:
+        return None
+    if not isinstance(table, dict) or not lanes:
+        raise MapError("'minions' must be a table, on a map with lanes")
+    t: dict[str, Any] = table  # pyright: ignore[reportUnknownVariableType]
+    kind, first, every, size = (
+        t.get("kind"),
+        t.get("first_wave", 0.0),
+        t.get("every"),
+        t.get("per_wave"),
+    )
+    if not isinstance(kind, str) or not _MAP_ID.fullmatch(kind):
+        raise MapError("'minions' needs a 'kind' (a minion id)")
+    if not isinstance(first, int | float) or first < 0:
+        raise MapError("'first_wave' must be a number of seconds, 0 or more")
+    if not isinstance(every, int | float) or every <= 0:
+        raise MapError("'every' must be a positive number of seconds")
+    if not isinstance(size, int) or isinstance(size, bool) or not 1 <= size <= MAX_WAVE:
+        raise MapError(f"'per_wave' must be an integer from 1 to {MAX_WAVE}")
+    return MinionWaves(kind, float(first), float(every), size)
+
+
+def _placement(table: dict[str, Any], teams: int, what: str) -> Placement:
     if teams == 0:
-        raise MapError("structures belong to a team: set 'teams' first")
+        raise MapError(f"{what} placements belong to a team: set 'teams' first")
     kind = table.get("kind")
     if not isinstance(kind, str) or not _MAP_ID.fullmatch(kind):
-        raise MapError("each structure needs a 'kind' (a structure id)")
+        raise MapError(f"each {what} needs a 'kind' (a {what} id)")
     team = table.get("team")
-    _check_team(team, teams, "structure")
+    _check_team(team, teams, what)
     assert isinstance(team, int)
-    return StructurePlacement(kind, team, _position(table, "structure"))
+    return Placement(kind, team, _position(table, what))
 
 
 def _position(table: dict[str, Any], what: str) -> Vec2:

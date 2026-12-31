@@ -2,13 +2,13 @@
 name = "Turret"
 
 [stats]
-health = 2400
+health = 3000
 radius = 0.95           # stands on a 2x2 block of obstacle cells
 
 [attack]
 range = 6.5
-damage = 150
-interval = 1.25
+damage = 140
+interval = 1.2
 windup = 0.15
 projectile_speed = 16
 visual = "turret_bolt"

@@ -1,0 +1,26 @@
+# Zalim Büşra: a ranged mage with a floating orb. The orb sticks to her, or to an ally,
+# or rests wherever she sends it, and her spells go off around it.
+name = "Zalim Büşra"
+abilities = ["zalim_busra_fling", "zalim_busra_ripple", "zalim_busra_guard", "zalim_busra_implosion"]
+
+[stats]
+health = 560
+health_regen = 2.0
+move_speed = 3.6
+radius = 0.38
+
+[attack]
+range = 5.5
+damage = 48
+interval = 1.0
+windup = 0.2
+projectile_speed = 15
+visual = "orb_bolt"
+
+[resources.mana]
+max = 420
+regen = 6
+
+[orb]
+leash = 12              # walk further than this from the resting orb and it flies back
+return_speed = 14

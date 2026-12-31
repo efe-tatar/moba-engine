@@ -4,6 +4,8 @@
     data/abilities/<id>.toml   abilities: cooldown, cost, targeting, effects
     data/heroes/<id>.toml      heroes: stats, basic attack, resources, ability slots
     data/structures/<id>.toml  structures (turrets...): stats and basic attack
+    data/dummies/<id>.toml     training dummies: stats (they cannot die)
+    data/minions/<id>.toml     minions (lane soldiers): stats, sight and basic attack
 
 The id of each thing is its file name. Server and client must load identical data:
 `content_hash` covers every file in data/ and is checked when connecting.
@@ -69,6 +71,14 @@ class AbilityDef:
 
 
 @dataclass(frozen=True, slots=True)
+class OrbDef:
+    """A hero with an `[orb]` section has an orb (see units.Orb)."""
+
+    leash: float
+    return_speed: float
+
+
+@dataclass(frozen=True, slots=True)
 class HeroDef:
     id: str
     name: str
@@ -80,6 +90,7 @@ class HeroDef:
     pools: tuple[PoolDef, ...]
     abilities: tuple[str, ...]
     """Ability ids for the slots at spawn (slot 0 = first ability key)."""
+    orb: OrbDef | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,24 +107,61 @@ class StructureDef:
 
 
 @dataclass(frozen=True, slots=True)
+class DummyDef:
+    """A training dummy: it never moves on its own and cannot die, but it can be hit, slowed,
+    stunned and dragged around like a hero."""
+
+    id: str
+    name: str
+    health: float
+    radius: float
+    reset_after: float
+    """Seconds left alone (not hurt, stunned, slowed or moved) before it heals up and goes
+    back to its spot."""
+
+
+@dataclass(frozen=True, slots=True)
+class MinionDef:
+    """A lane soldier: it walks its lane and fights whatever it meets on the way."""
+
+    id: str
+    name: str
+    health: float
+    radius: float
+    move_speed: float
+    sight: float
+    """Enemies this close (in cells) draw it off its lane."""
+    leash: float
+    """It gives up on a target that gets this far away, and goes back to its lane."""
+    attack: AttackDef
+
+
+@dataclass(frozen=True, slots=True)
 class GameData:
     resources: dict[str, ResourceDef]
     abilities: dict[str, AbilityDef]
     heroes: dict[str, HeroDef]
     content_hash: str
     structures: dict[str, StructureDef] = field(default_factory=dict[str, StructureDef])
+    dummies: dict[str, DummyDef] = field(default_factory=dict[str, DummyDef])
+    minions: dict[str, MinionDef] = field(default_factory=dict[str, MinionDef])
     # Stable numbering, used to refer to things in network messages.
     resource_ids: tuple[str, ...] = field(init=False)
     ability_ids: tuple[str, ...] = field(init=False)
     hero_ids: tuple[str, ...] = field(init=False)
     unit_kinds: tuple[str, ...] = field(init=False)
-    """Every hero id, then every structure id: what a unit can be."""
+    """Every hero id, then every structure, dummy and minion id: what a unit can be."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "resource_ids", tuple(sorted(self.resources)))
         object.__setattr__(self, "ability_ids", tuple(sorted(self.abilities)))
         object.__setattr__(self, "hero_ids", tuple(sorted(self.heroes)))
-        kinds = (*self.hero_ids, *sorted(self.structures))
+        kinds = (
+            *self.hero_ids,
+            *sorted(self.structures),
+            *sorted(self.dummies),
+            *sorted(self.minions),
+        )
         object.__setattr__(self, "unit_kinds", kinds)
 
 
@@ -122,9 +170,14 @@ def load_game_data(data_dir: Path) -> GameData:
     abilities = {i: _ability(i, t) for i, t in _tables(data_dir / "abilities")}
     heroes = {i: _hero(i, t) for i, t in _tables(data_dir / "heroes")}
     structures = {i: _structure(i, t) for i, t in _tables(data_dir / "structures")}
-    for sid in structures:
-        if sid in heroes:
-            raise DataError(f"{sid!r} is both a hero and a structure: rename one")
+    dummies = {i: _dummy(i, t) for i, t in _tables(data_dir / "dummies")}
+    minions = {i: _minion(i, t) for i, t in _tables(data_dir / "minions")}
+    seen: set[str] = set()
+    for ids in (heroes, structures, dummies, minions):
+        for thing in ids:
+            if thing in seen:
+                raise DataError(f"{thing!r} names two things (heroes, structures...): rename one")
+            seen.add(thing)
     for ability in abilities.values():
         for res in ability.cost:
             if res not in resources:
@@ -136,7 +189,7 @@ def load_game_data(data_dir: Path) -> GameData:
         for ability_id in hero.abilities:
             if ability_id not in abilities:
                 raise DataError(f"hero {hero.id!r} has unknown ability {ability_id!r}")
-    return GameData(resources, abilities, heroes, data_hash(data_dir), structures)
+    return GameData(resources, abilities, heroes, data_hash(data_dir), structures, dummies, minions)
 
 
 def data_hash(data_dir: Path) -> str:
@@ -215,6 +268,37 @@ def _structure(sid: str, t: Table) -> StructureDef:
     return structure
 
 
+def _dummy(did: str, t: Table) -> DummyDef:
+    stats = _required(t, "stats")
+    dummy = DummyDef(
+        id=did,
+        name=t.string("name"),
+        health=stats.number("health", minimum=1),
+        radius=stats.number("radius", minimum=0.1),
+        reset_after=stats.number("reset_after", minimum=0),
+    )
+    stats.done()
+    t.done()
+    return dummy
+
+
+def _minion(mid: str, t: Table) -> MinionDef:
+    stats = _required(t, "stats")
+    minion = MinionDef(
+        id=mid,
+        name=t.string("name"),
+        health=stats.number("health", minimum=1),
+        radius=stats.number("radius", minimum=0.1),
+        move_speed=stats.number("move_speed", minimum=0.1),
+        sight=stats.number("sight", minimum=0.5),
+        leash=stats.number("leash", minimum=0.5),
+        attack=_attack(_required(t, "attack")),
+    )
+    stats.done()
+    t.done()
+    return minion
+
+
 def _hero(hid: str, t: Table) -> HeroDef:
     stats = _required(t, "stats")
     attack_def = _attack(_required(t, "attack"))
@@ -238,12 +322,21 @@ def _hero(hid: str, t: Table) -> HeroDef:
         attack=attack_def,
         pools=tuple(pools),
         abilities=tuple(t.strings("abilities")),
+        orb=_orb(t.table("orb")),
     )
     if hero.radius >= 0.5:
         raise stats.error("'radius' must be below 0.5 to fit through 1-cell corridors")
     stats.done()
     t.done()
     return hero
+
+
+def _orb(t: Table | None) -> OrbDef | None:
+    if t is None:
+        return None
+    orb = OrbDef(t.number("leash", 12, minimum=1), t.number("return_speed", 14, minimum=0.1))
+    t.done()
+    return orb
 
 
 def _required(t: Table, key: str) -> Table:

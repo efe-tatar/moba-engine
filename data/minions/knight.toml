@@ -1,0 +1,15 @@
+# A small knight with a sword and a shield: the soldier that marches down every lane.
+name = "Knight"
+
+[stats]
+health = 300
+radius = 0.3
+move_speed = 3.0
+sight = 4.5             # enemies this close draw it off its lane
+leash = 6.5             # it gives up on a target this far away and goes back to its lane
+
+[attack]
+range = 0.9             # melee
+damage = 20
+interval = 1.0
+windup = 0.3
