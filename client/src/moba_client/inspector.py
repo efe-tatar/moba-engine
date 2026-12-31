@@ -124,7 +124,7 @@ def build_subjects(data: GameData, data_dir: Path) -> list[Subject]:
         top = _height(kind)
         focus = glm.vec3(mid, top * 0.5, mid)
         distance = 2.2 + top * 2.6
-        animated = category in ("Heroes", "Dummies")
+        animated = category in ("Heroes", "Dummies", "Minions")
         return Subject(
             category, name, island, focus, distance, kind, True, wreck, animated=animated
         )
@@ -135,6 +135,8 @@ def build_subjects(data: GameData, data_dir: Path) -> list[Subject]:
         name = data.structures[s].name
         subjects.append(unit("Structures", name, s))
         subjects.append(unit("Structures", f"{name} (wreck)", s, wreck=True))
+    for m in sorted(data.minions):
+        subjects.append(unit("Minions", data.minions[m].name, m))
     for d in sorted(data.dummies):
         subjects.append(unit("Dummies", data.dummies[d].name, d))
     for name, decor, look_y, distance in PROPS:
@@ -351,7 +353,7 @@ class Inspector:
         s = self.model.subject
         mid = Vec2(s.focus.x, s.focus.z)
         if s.unit:
-            kinds = self.data.unit_kinds
+            kinds = self.renderer.unit_kinds
             kind = kinds.index(s.kind) + 1 if s.kind in kinds else 0
             return [UnitView(UNIT_ID, self.model.team, mid, 0.0, kind, dead=s.wreck)], []
         if s.visual is not None:

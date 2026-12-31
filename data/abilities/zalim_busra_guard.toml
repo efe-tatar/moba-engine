@@ -12,5 +12,5 @@ speed = 16
 
   [[effects.effects]]
   type = "shield"
-  amount = 160
+  amount = 140
   duration = 3

@@ -4,11 +4,11 @@ import dataclasses
 from pathlib import Path
 
 import pytest
-from helpers import make_map
+from helpers import first_effect, make_map
 
 from moba_shared.commands import CastCommand, MoveCommand
 from moba_shared.data_reader import DataError, Table
-from moba_shared.effects import Visual, Zone, parse_effect
+from moba_shared.effects import Damage, Shield, Visual, Zone, parse_effect
 from moba_shared.game_data import load_game_data
 from moba_shared.geometry import Vec2
 from moba_shared.simulation import Simulation
@@ -17,6 +17,10 @@ from moba_shared.units import Unit
 DATA = load_game_data(Path(__file__).parent.parent / "data")
 BUSRA = dataclasses.replace(DATA.heroes["zalim_busra"], health_regen=0.0)
 DUMMY = dataclasses.replace(DATA.heroes["yusuf"], health_regen=0.0)
+HP = DUMMY.health
+RIPPLE_DAMAGE = first_effect(DATA.abilities["zalim_busra_ripple"], Damage).amount
+IMPLOSION_DAMAGE = first_effect(DATA.abilities["zalim_busra_implosion"], Damage).amount
+SHIELD = first_effect(DATA.abilities["zalim_busra_guard"], Shield).amount
 OPEN = make_map(*["." * 30] * 14)
 FLING, RIPPLE, GUARD, IMPLOSION = range(4)
 
@@ -104,7 +108,7 @@ def test_ripple_hits_around_the_orb_not_around_her() -> None:
     run_for(sim, 1.0)
     sim.submit(CastCommand(busra.id, RIPPLE, busra.pos))
     sim.step()
-    assert enemy.health == 600 - 90
+    assert enemy.health == HP - RIPPLE_DAMAGE
 
 
 def test_ripple_leaves_a_zone_that_hastes_allies_and_slows_enemies() -> None:
@@ -129,7 +133,7 @@ def test_guard_sends_the_orb_to_the_ally_under_the_cursor_and_shields_them() -> 
     sim, busra, ally, _ = setup()
     sim.submit(CastCommand(busra.id, GUARD, ally.pos + Vec2(0.4, 0.3)))
     sim.step()
-    assert ally.shield() == 160
+    assert ally.shield() == SHIELD
     run_for(sim, 0.5)
     assert busra.orb is not None and busra.orb.attached == ally.id
     sim.submit(MoveCommand(ally.id, Vec2(8.5, 11.5)))
@@ -143,7 +147,7 @@ def test_guard_on_empty_ground_shields_herself() -> None:
     run_for(sim, 1.0)
     sim.submit(CastCommand(busra.id, GUARD, Vec2(3.5, 12.5)))
     run_for(sim, 1.5)
-    assert busra.shield() == 160 and ally.shield() == 0
+    assert busra.shield() == SHIELD and ally.shield() == 0
     assert busra.orb is not None and busra.orb.attached == busra.id
 
 
@@ -152,7 +156,7 @@ def test_guard_never_picks_an_enemy() -> None:
     sim.submit(CastCommand(busra.id, GUARD, enemy.pos))  # out of range: lands short anyway
     enemy.pos = Vec2(9.0, 6.5)
     sim.step()
-    assert enemy.shield() == 0 and busra.shield() == 160
+    assert enemy.shield() == 0 and busra.shield() == SHIELD
 
 
 def test_shields_soak_damage_first_and_wear_off() -> None:
@@ -162,14 +166,14 @@ def test_shields_soak_damage_first_and_wear_off() -> None:
     from moba_shared.combat import damage  # noqa: PLC0415
 
     damage(sim, ally, 100, enemy.id)
-    assert (ally.health, ally.shield()) == (600, 60)
+    assert (ally.health, ally.shield()) == (HP, SHIELD - 100)
     damage(sim, ally, 100, enemy.id)
-    assert (ally.health, ally.shield()) == (560, 0)
+    assert (ally.health, ally.shield()) == (HP + SHIELD - 200, 0)
     sim.submit(CastCommand(busra.id, GUARD, ally.pos))
     run_for(sim, 10.0)  # wait for the cooldown...
     sim.submit(CastCommand(busra.id, GUARD, ally.pos))
     sim.step()
-    assert ally.shield() == 160
+    assert ally.shield() == SHIELD
     run_for(sim, 3.1)
     assert ally.shield() == 0
 
@@ -195,7 +199,7 @@ def test_implosion_damages_and_drags_enemies_to_the_orb() -> None:
     run_for(sim, 1.0)
     sim.submit(CastCommand(busra.id, IMPLOSION, busra.pos))
     run_for(sim, 1.0)
-    assert enemy.health == 600 - 220
+    assert enemy.health == HP - IMPLOSION_DAMAGE
     assert enemy.pos.distance_to(center) < 0.05
     assert not enemy.forced  # the drag is over
 
@@ -204,7 +208,7 @@ def test_implosion_leaves_enemies_outside_alone() -> None:
     sim, busra, _, enemy = setup()
     sim.submit(CastCommand(busra.id, IMPLOSION, busra.pos))  # orb on her, enemy 7 cells off
     run_for(sim, 1.0)
-    assert enemy.health == 600
+    assert enemy.health == HP
 
 
 # --- data -----------------------------------------------------------------------------------
@@ -250,4 +254,4 @@ def test_the_server_sends_the_orb_and_shields() -> None:
     assert orb.owner == me.id and orb.pos == me.pos
     assert orb.visual == Visual.ORB_HELD  # stuck to her, so drawn circling her
     (mine,) = [u for u in snapshot.units if u.id == me.id]
-    assert mine.shield == 160
+    assert mine.shield == SHIELD

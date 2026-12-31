@@ -1,5 +1,8 @@
-"""Small helpers for building maps in tests."""
+"""Small helpers for tests: building maps, reading amounts from the game data."""
 
+from dataclasses import fields
+
+from moba_shared.game_data import AbilityDef
 from moba_shared.map_data import MapData, parse_map
 
 
@@ -12,3 +15,18 @@ def make_map(*rows: str, **layers: str) -> MapData:
             continue
         text += f'{key} = """\n{layer}\n"""\n'
     return parse_map(text)
+
+
+def first_effect[E](ability: AbilityDef, kind: type[E]) -> E:
+    """The first effect of this kind in an ability, looking inside nested effects too: so
+    tests can read amounts from the data instead of copying them."""
+    todo: list[object] = list(ability.effects)
+    while todo:
+        effect = todo.pop(0)
+        if isinstance(effect, kind):
+            return effect
+        for f in fields(effect):  # pyright: ignore[reportArgumentType]
+            value: object = getattr(effect, f.name)
+            if isinstance(value, tuple):
+                todo.extend(value)  # pyright: ignore[reportUnknownArgumentType]
+    raise LookupError(f"{ability.id} has no {kind.__name__}")

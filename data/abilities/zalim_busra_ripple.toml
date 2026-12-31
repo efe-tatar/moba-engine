@@ -13,7 +13,7 @@ visual = "orb_pulse"
 
   [[effects.effects]]
   type = "damage"
-  amount = 90
+  amount = 80
 
 [[effects]]
 type = "zone"

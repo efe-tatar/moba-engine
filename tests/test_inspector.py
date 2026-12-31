@@ -38,11 +38,20 @@ DATA = load_game_data(DATA_DIR)
 def test_every_hero_structure_dummy_prop_projectile_and_map_is_listed() -> None:
     subjects = build_subjects(DATA, DATA_DIR)
     categories = {s.category for s in subjects}
-    assert categories == {"Heroes", "Structures", "Dummies", "Props", "Projectiles", "Maps"}
+    assert categories == {
+        "Heroes",
+        "Structures",
+        "Dummies",
+        "Minions",
+        "Props",
+        "Projectiles",
+        "Maps",
+    }
     names = {s.name for s in subjects}
     assert {"Yusuf", "Hooker", "Zalim Büşra", "Turret", "Turret (wreck)"} <= names
     assert {"Training Dummy", "Sky Bridge", "Shipyard", "Ruins", "Training", "Mast"} <= names
-    assert all(s.animated == (s.category in ("Heroes", "Dummies")) for s in subjects)
+    assert all(s.animated == (s.category in ("Heroes", "Dummies", "Minions")) for s in subjects)
+    assert "Knight" in names
 
 
 def test_browsing_wraps_around_and_jumps_between_categories() -> None:

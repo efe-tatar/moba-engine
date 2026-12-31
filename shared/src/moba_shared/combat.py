@@ -411,6 +411,7 @@ def damage(sim: "Simulation", target: Unit, amount: float, source: int) -> None:
 def kill(sim: "Simulation", unit: Unit, killer: int) -> None:
     unit.health = 0.0
     unit.dead = True
+    unit.died_at = sim.time
     unit.path.clear()
     unit.move_goal = None
     unit.attack_target = None

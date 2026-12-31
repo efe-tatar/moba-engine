@@ -209,6 +209,80 @@ BRUTE = (  # Hooker: a hulking deep-sea fish on two legs, a lantern lure, a huge
 )
 
 
+KNIGHT_HIP = 0.26
+KNIGHT_SHOULDER = 0.60
+SWORD_ANGLE = math.radians(45)
+_SWORD_IN_HAND = (
+    # (size, centre, colour, skin) along the sword: u from the grip to the point, v across.
+    ((0.38, 0.05, 0.025), (0.25, 0.0), "steel", "plate"),  # the blade
+    ((0.06, 0.02, 0.03), (0.47, 0.0), "steel", "plate"),  # its point
+    ((0.03, 0.16, 0.05), (0.06, 0.0), "gold", ""),  # the cross guard
+    ((0.09, 0.035, 0.035), (0.0, 0.0), "belt", "leather"),  # the grip
+    ((0.04, 0.05, 0.05), (-0.06, 0.0), "gold", ""),  # the pommel
+)
+
+
+def _knight_leg(side: int) -> tuple[Part, ...]:
+    z, swing = 0.075 * side, -1.0 * side
+    return (
+        Part((0.11, 0.21, 0.10), (0.0, 0.135, z), KNIGHT_HIP, swing, "steel", "plate"),
+        Part((0.15, 0.06, 0.11), (0.02, 0.03, z), KNIGHT_HIP, swing, "steel_dark", "plate"),
+    )
+
+
+def _knight_arm(side: int) -> tuple[Part, ...]:
+    """An armoured arm with a pauldron; the left one carries a shield in front."""
+    z, swing = 0.195 * side, 0.8 * side
+    j = KNIGHT_SHOULDER
+    parts = [
+        Part((0.15, 0.08, 0.13), (0.0, 0.565, z), j, swing, "steel", "plate"),  # pauldron
+        Part((0.09, 0.22, 0.09), (0.0, 0.45, z), j, swing, "steel", "plate"),
+        Part((0.10, 0.07, 0.10), (0.0, 0.33, z), j, swing, "steel_dark", "plate"),  # gauntlet
+    ]
+    if side < 0:
+        shield = Part((0.03, 0.26, 0.20), (0.09, 0.40, z), j, swing, "team", "plate", "shield")
+        parts.append(shield)
+    return tuple(parts)
+
+
+def _knight_sword() -> tuple[Part, ...]:
+    """A short sword in the right fist, pointing forward and up."""
+    grip = glm.vec3(0.0, 0.33, 0.195)
+    cos, sin = math.cos(SWORD_ANGLE), math.sin(SWORD_ANGLE)
+    return tuple(
+        Part(
+            size,
+            (grip.x + u * cos - v * sin, grip.y + u * sin + v * cos, grip.z),
+            KNIGHT_SHOULDER,
+            0.8,
+            color,
+            skin,
+            tilt=SWORD_ANGLE,
+        )
+        for size, (u, v), color, skin in _SWORD_IN_HAND
+    )
+
+
+KNIGHT = (  # a minion: a small knight in a big helmet, sword and shield, a tabard in team colour
+    *_knight_leg(-1),
+    *_knight_leg(1),
+    *_knight_arm(-1),
+    *_knight_arm(1),
+    *_knight_sword(),
+    Part((0.22, 0.25, 0.30), (0.0, 0.43, 0.0), 0.0, 0.0, "steel", "plate"),  # breastplate
+    Part((0.02, 0.30, 0.16), (0.115, 0.37, 0.0), 0.0, 0.0, "team", "cloth"),  # tabard
+    Part((0.02, 0.30, 0.16), (-0.115, 0.37, 0.0), 0.0, 0.0, "team", "cloth"),
+    Part((0.235, 0.04, 0.31), (0.0, 0.31, 0.0), 0.0, 0.0, "belt", "leather"),
+    Part((0.02, 0.05, 0.06), (0.12, 0.31, 0.0), 0.0, 0.0, "gold"),  # buckle
+    Part((0.27, 0.27, 0.27), (0.0, 0.70, 0.0), 0.0, 0.0, "steel", "plate", "visor"),  # helm
+    Part((0.28, 0.03, 0.28), (0.0, 0.58, 0.0), 0.0, 0.0, "steel_dark", "plate"),  # its rim
+    Part((0.03, 0.03, 0.28), (0.0, 0.85, 0.0), 0.0, 0.0, "steel_dark", "plate"),  # its ridge
+    Part((0.10, 0.06, 0.05), (0.03, 0.87, 0.0), 0.0, 0.0, "team", "cloth"),  # a plume
+    Part((0.10, 0.07, 0.05), (-0.06, 0.90, 0.0), 0.0, 0.0, "team", "cloth"),
+    Part((0.08, 0.09, 0.05), (-0.13, 0.86, 0.0), 0.0, 0.0, "team_dark", "cloth"),
+)
+
+
 WING_COLUMNS = 8
 WING_FINGERS = (3, 6)
 """Columns where a finger bone runs down to a point of the scalloped trailing edge."""
@@ -364,6 +438,7 @@ MODELS: dict[str, tuple[Part, ...]] = {
     "zalim_busra": SORCERESS,
     "turret": TURRET,
     "dummy": DUMMY,
+    "knight": KNIGHT,
 }
 WRECKS: dict[str, tuple[Part, ...]] = {"turret": TURRET_RUBBLE}
 """What a dead structure leaves behind."""
@@ -413,7 +488,9 @@ FIXED_COLORS: dict[str, Color] = {
     "teeth": (0.96, 0.94, 0.86),
     "mouth": (0.30, 0.06, 0.10),
     "iron": (0.40, 0.42, 0.46),
-    "chain": (0.24, 0.25, 0.29),  # the thrown anchor's chain: darker than the anchor
+    "chain": (0.24, 0.25, 0.29),
+    "steel": (0.64, 0.66, 0.72),  # minion knights
+    "steel_dark": (0.40, 0.42, 0.48),  # the thrown anchor's chain: darker than the anchor
     "glow_lure": (0.45, 1.0, 0.80),
     "robe": (0.48, 0.26, 0.66),  # Zalim Büşra: deep violet, plum and gold
     "robe_dark": (0.32, 0.16, 0.44),

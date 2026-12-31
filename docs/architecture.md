@@ -86,16 +86,17 @@ flowchart TB
 
 | Module | What it does |
 |---|---|
-| `constants` | Values both sides must agree on: protocol version (7), tick rate (30 Hz), default port (27015). |
+| `constants` | Values both sides must agree on: protocol version (8), tick rate (30 Hz), default port (27015). |
 | `geometry` | `Vec2` and 2D math on the ground plane. |
 | `grid` | The flat cell grid all game logic runs on: floor, wall, void, obstacle. Collision tests for circles. Height does not exist here. |
 | `data_reader` | Strict TOML reading: unknown keys and wrong types are errors that say where they are. |
 | `effects` | Ability building blocks (`damage`, `projectile`, `area`, `dash`, `pull`, `orb_move`, `zone`, `shield`...) parsed from data. |
-| `game_data` | Loads `data/`: heroes, abilities, resources, structures. One `GameData` object. |
-| `map_data` | Loads `data/maps/`: layout, spawns, structures, and the visual layers (heights, materials, decor, `void` look) that only the client reads. |
-| `units` | What lives in the simulation: `Unit` (heroes and structures), projectiles, orbs, zones, statuses, `Action`, visual events. |
+| `game_data` | Loads `data/`: heroes, abilities, resources, structures, dummies, minions. One `GameData` object. |
+| `map_data` | Loads `data/maps/`: layout, spawns, structures, lanes and minion waves, and the visual layers (heights, materials, decor, `void` look) that only the client reads. |
+| `units` | What lives in the simulation: `Unit` (heroes, structures, dummies, minions), projectiles, orbs, zones, statuses, `Action`, visual events. |
 | `commands` | Orders given to units (move, stop, attack, cast). |
 | `pathfinding` | A* on the grid, then smoothing into straight lines. |
+| `minions` | Minion waves and minds: spawning in rows, walking lanes, picking and dropping targets, calls for help, crowding. |
 | `combat` | The rules: casting, effects, attacks, projectiles, pulls, orbs, zones, damage and shields. |
 | `simulation` | Advances the world one fixed tick at a time. Deterministic: no clock, no I/O, no randomness of its own. |
 | `protocol` | Every network message and its binary encoding. |
@@ -154,6 +155,7 @@ flowchart LR
     A[abilities/*.toml] --> GD
     H[heroes/*.toml] --> GD
     S[structures/*.toml] --> GD
+    N[minions/*.toml] --> GD
     GD[GameData] --> SIM[Simulation]
     M[maps/*.toml] --> MD[MapData]
     MD --> SIM
@@ -187,7 +189,7 @@ sequenceDiagram
 
 - **Orders are reliable:** each has a sequence number, and the client resends them until a snapshot says the server has seen them. Snapshots are not resent; the next one replaces a lost one.
 - **Snapshots carry state, not events,** wherever possible: health, flags (dead, stunned, slowed...), shields, resources, and each unit's last action and how many it has started (for animations). A lost packet loses nothing that the next snapshot does not repeat. One-off effects (explosions, warnings) come as events, repeated in 10 snapshots in a row in case some are lost.
-- A packet is at most 1200 bytes. A snapshot too big for that is sent without its events, then without its projectiles too; the units must always fit (a test checks 30 of them).
+- A packet is at most 1200 bytes. A snapshot too big for that is sent without its events, then without its projectiles too, then without dead minions, then without the newest minions until it fits. Units are packed small: positions in 1/64 of a cell and facing in 1/256 of a turn, 21 bytes for a unit with no resources. A full Sky Bridge with two waves per side fits in about 500 bytes.
 - The protocol version is checked when joining (and shown in the server list). Any change to a message bumps it.
 
 ## 5. A server tick

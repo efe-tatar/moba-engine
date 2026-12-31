@@ -29,6 +29,15 @@ Format:
     x = 1.5
     y = 1.5
 
+    [[lanes]]           # two-team maps: a path minions follow, from team 0's end to team 1's
+    points = [[1.5, 1.5], [3.5, 1.5]]
+
+    [minions]           # waves of minions down every lane, from both ends
+    kind = "knight"     # id of a file in data/minions
+    first_wave = 10.0   # seconds into the game
+    every = 25.0        # seconds between waves
+    per_wave = 6
+
 Layout characters: `.` floor, `#` wall, `~` void, `o` obstacle. Row 0 is y = 0. Nobody can
 walk on the void; projectiles fly over it, and pulls drag units across it when they land on
 floor. Whether it is a sky abyss or the sea changes only how it looks.
@@ -95,6 +104,15 @@ class Placement:
 
 
 @dataclass(frozen=True, slots=True)
+class MinionWaves:
+    kind: str
+    """Id of a minion in the game data (data/minions)."""
+    first: float
+    every: float
+    size: int
+
+
+@dataclass(frozen=True, slots=True)
 class MapLook:
     """Visual layers, one character per cell (row-major, like the grid)."""
 
@@ -135,6 +153,9 @@ class MapData:
     structures: tuple[Placement, ...] = ()
     dummies: tuple[Placement, ...] = ()
     look: MapLook = field(default_factory=lambda: MapLook(0, 0, b"", "", ""))
+    lanes: tuple[tuple[Vec2, ...], ...] = ()
+    """Each lane's waypoints, from team 0's end to team 1's."""
+    waves: MinionWaves | None = None
 
 
 def load_map(path: Path) -> MapData:
@@ -171,7 +192,12 @@ def parse_map(text: str) -> MapData:
     )
     normalized = text.replace("\r\n", "\n").encode()  # same hash whatever the line endings
     content_hash = hashlib.sha256(normalized).hexdigest()[:16]
-    return MapData(name, tuple(modes), grid, spawns, content_hash, teams, structures, dummies, look)
+    lanes = tuple(_lane(t, grid, teams) for t in _tables(doc, "lanes"))
+    waves = _waves(doc, lanes)
+    return MapData(
+        name, tuple(modes), grid, spawns, content_hash, teams, structures, dummies, look,
+        lanes, waves,
+    )  # fmt: skip
 
 
 def _rows(text: object, key: str) -> list[str]:
@@ -227,6 +253,64 @@ def _parse_spawn(table: dict[str, Any], grid: Grid, teams: int) -> SpawnPoint:
     if not grid.circle_clear(pos, SPAWN_CLEARANCE):
         raise MapError(f"spawn at ({pos.x}, {pos.y}) is not on open floor")
     return SpawnPoint(pos, team)
+
+
+LANE_CLEARANCE = 0.4
+"""Lanes must leave this much room on each side all along, so minions can walk them straight."""
+MAX_WAVE = 12
+
+
+def _lane(table: dict[str, Any], grid: Grid, teams: int) -> tuple[Vec2, ...]:
+    if teams != 2:
+        raise MapError("lanes run between two teams: set 'teams = 2'")
+    points: object = table.get("points")
+    if not isinstance(points, list) or len(points) < 2:  # pyright: ignore[reportUnknownArgumentType]
+        raise MapError("each lane needs 'points': at least two [x, y] pairs")
+    lane: list[Vec2] = []
+    items: list[object] = points  # pyright: ignore[reportUnknownVariableType]
+    for point in items:
+        pos = _point(point)
+        if not grid.circle_clear(pos, LANE_CLEARANCE):
+            raise MapError(f"lane point ({pos.x}, {pos.y}) is not on open floor")
+        if lane and not grid.segment_clear(lane[-1], pos, LANE_CLEARANCE):
+            raise MapError(
+                f"lane from ({lane[-1].x}, {lane[-1].y}) to ({pos.x}, {pos.y}) is not clear: "
+                "minions walk lanes in straight lines"
+            )
+        lane.append(pos)
+    return tuple(lane)
+
+
+def _point(point: object) -> Vec2:
+    if isinstance(point, list) and len(point) == 2:  # pyright: ignore[reportUnknownArgumentType]
+        x, y = point  # pyright: ignore[reportUnknownVariableType]
+        if isinstance(x, int | float) and isinstance(y, int | float):
+            return Vec2(float(x), float(y))
+    raise MapError("lane points must be [x, y] pairs of numbers")
+
+
+def _waves(doc: dict[str, Any], lanes: tuple[tuple[Vec2, ...], ...]) -> MinionWaves | None:
+    table: object = doc.get("minions")
+    if table is None:
+        return None
+    if not isinstance(table, dict) or not lanes:
+        raise MapError("'minions' must be a table, on a map with lanes")
+    t: dict[str, Any] = table  # pyright: ignore[reportUnknownVariableType]
+    kind, first, every, size = (
+        t.get("kind"),
+        t.get("first_wave", 0.0),
+        t.get("every"),
+        t.get("per_wave"),
+    )
+    if not isinstance(kind, str) or not _MAP_ID.fullmatch(kind):
+        raise MapError("'minions' needs a 'kind' (a minion id)")
+    if not isinstance(first, int | float) or first < 0:
+        raise MapError("'first_wave' must be a number of seconds, 0 or more")
+    if not isinstance(every, int | float) or every <= 0:
+        raise MapError("'every' must be a positive number of seconds")
+    if not isinstance(size, int) or isinstance(size, bool) or not 1 <= size <= MAX_WAVE:
+        raise MapError(f"'per_wave' must be an integer from 1 to {MAX_WAVE}")
+    return MinionWaves(kind, float(first), float(every), size)
 
 
 def _placement(table: dict[str, Any], teams: int, what: str) -> Placement:

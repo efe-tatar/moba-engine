@@ -4,14 +4,14 @@ name = "Zalim Büşra"
 abilities = ["zalim_busra_fling", "zalim_busra_ripple", "zalim_busra_guard", "zalim_busra_implosion"]
 
 [stats]
-health = 540
+health = 560
 health_regen = 2.0
 move_speed = 3.6
 radius = 0.38
 
 [attack]
 range = 5.5
-damage = 50
+damage = 48
 interval = 1.0
 windup = 0.2
 projectile_speed = 15

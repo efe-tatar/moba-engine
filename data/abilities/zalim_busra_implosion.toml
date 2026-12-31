@@ -1,7 +1,7 @@
 # R: damages around the orb and drags every enemy there to its centre.
 name = "Implosion"
 description = "Damages every enemy around the orb and drags them into its centre."
-cooldown = 60
+cooldown = 55
 cost = { mana = 100 }
 targeting = "self"
 
@@ -13,7 +13,7 @@ visual = "orb_collapse"
 
   [[effects.effects]]
   type = "damage"
-  amount = 220
+  amount = 200
 
   [[effects.effects]]
   type = "pull"

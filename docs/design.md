@@ -60,6 +60,8 @@ tests/
   - spawn points, each for one team or for anyone
   - structures (`[[structures]]`: kind, team, position), such as turrets
   - training dummies (`[[dummies]]`: kind, team, position), on open floor
+  - lanes (`[[lanes]]`: `points`, a list of `[x, y]` points from team 0's end to team 1's), on two-team maps only. Minions walk lanes in straight lines, so every stretch between two points must be clear of walls and obstacles, with 0.4 cells to spare on each side
+  - minion waves (`[minions]`: `kind`, `first_wave` and `every` in seconds, `per_wave` from 1 to 12), on a map with lanes
   - three optional **visual layers**, each the size of the layout, that only the client reads:
     - `heights`: the surface level of each cell, in blocks
     - `materials`: what each cell is made of (grass, cobblestone, planks, ship deck, dark wood, stone brick, crates, logs, cabin)
@@ -69,7 +71,7 @@ tests/
   - which game types the map supports (normal and/or arena)
 - The client adds railings along every walkable edge that drops into the void, tapers the underside of islands and hulls, and scatters sparkles in the abyss.
 - On a water map the client draws an animated pixel-art sea: waves in flat colour bands, foam around hulls and rocks, sun glints, and shadows and lantern light on the water. Hulls, rafts and rocks go down into the sea; planks (gangplanks) hang above it.
-- **Sky Bridge** (`sky_bridge`, the default map) is a two-team map: a fort at each end, a plank bridge with two turrets per team, a stone plaza in the middle, and a docked ship you can walk onto from the plaza.
+- **Sky Bridge** (`sky_bridge`, the default map) is a two-team map: a fort at each end, a plank bridge with two turrets per team, an open stone plaza in the middle, and a docked ship you can walk onto from the plaza. One straight lane runs from fort to fort, a cell and a half beside the turrets; a wave of 6 knights leaves each fort at 10 s, then every 25 s.
 - **Shipyard** (`shipyard`) is a two-team water map with four ships moored in a ring. Each ship's bow is tied to the next ship's side by a gangplank, and a raft with a brazier sits in the middle, joined to every ship by a narrow plank. Teams spawn on opposite ships. The layout is the same under a quarter turn, so a four-team variant would also be fair.
 - **Ruins** (`ruins`) is a dense free-for-all arena: a ruined courtyard on a floating island, crowded with short walls and crate stacks that block sight, barrels to shoot over, and small pits. It has 8 spawns and is the same under a quarter turn, so no spawn is better than another.
 
@@ -81,8 +83,9 @@ tests/
 - A **unit** is something in the world: a hero, minion, turret, mob or projectile. A player *controls* at most one hero unit.
 - Keeping these two separate is what makes hero switching possible: the old hero unit is removed and a new one is created for the same player. Gold and items stay with the player.
 - **Teams:** a team is an id. Free-for-all means each player has their own team. On team maps the server puts each new player in the smallest team, and they spawn and respawn at their team's spawns.
-- **Structures** (`data/structures/`) are units that never move: health, a radius and an optional basic attack. A turret shoots the nearest enemy hero in range and stays on its target while that target stays in range. Structures cannot be stunned, slowed or pulled. A destroyed structure stays as a wreck.
+- **Structures** (`data/structures/`) are units that never move: health, a radius and an optional basic attack. A turret stays on its target while that target stays in range. For a new one it takes an enemy hero who just hurt an allied hero in range, else the nearest minion, else the nearest hero. An ally's call for help also pulls it off its current target. Structures cannot be stunned, slowed or pulled. A destroyed structure stays as a wreck.
 - **Training dummies** (`data/dummies/`) are for trying heroes out. A dummy never moves on its own and cannot die: its health stops at 1. It can be hit, slowed, stunned and pulled like a hero, and turrets ignore it. Once nothing has touched it for `reset_after` seconds, it heals to full and goes back to its spot. The Training map has one dummy for each team.
+- **Minions** (`data/minions/`: health, radius, speed, `sight`, `leash` and a basic attack) come out of both ends of every lane in waves, one after another, and walk the lane in single file towards the enemy's end. A minion heads for the point of the lane one cell past the closest one, so it keeps to the line and, after a fight, a pull or a push, walks straight back onto it. It waits while the minion ahead of it is closer than 0.9 cells. A minion locks onto the first enemy that comes within `sight` and fights it until it dies or gets more than `leash` cells away; then it walks back onto its lane and on. It goes for enemy minions first, then structures, then heroes; a minion locked onto a hero switches as soon as an enemy minion or structure comes within sight. If an enemy hero hurts an allied hero nearby (in the last 1.5 s, within 1.5 × sight), the minion drops what it is doing and goes for that hero. Minions push each other apart; fighting ones push partly sideways, so a column that meets the enemy fans out around it instead of queueing. Dead minions are removed after 3 s. The first minion is the **Knight**: a small armoured soldier with a sword, a shield and a tabard in its team's colour.
 
 ---
 
@@ -126,6 +129,8 @@ Resources are generic. A **resource type** (`data/resources/*.toml`) has a name 
 Data files are checked strictly: unknown keys, wrong types and references to missing abilities or resources are errors that name the file and the place.
 
 ### Heroes
+
+Balance, roughly: Hooker is the tank who has to walk in (780 health, melee, a 13 s hook); Yusuf hits hardest from range but is the most fragile per range (580 health, 5.5 range); Büşra (560 health) trades damage for control and shields. Ultimates have 45 to 55 s cooldowns. A turret (3000 health) hits for 140 every 1.2 s, so diving one under fire costs a hero most of their health in a few seconds. A knight (300 health, 20 damage per second) matters in a group, not alone.
 
 | Hero | Id | Style | Status |
 |---|---|---|---|
@@ -239,7 +244,7 @@ The battlefield follows a contrast order: quiet ground, clear characters, bright
 - Clips (`render/animation.py`) turn a time into a frame: idle, walk, attack, cast, stunned, death. They work on any model without naming its parts. A part that swings when walking is an arm when its joint is high, otherwise a leg; models without arms (Yusuf) lunge to attack and rear up to cast.
 - In the game, heroes play them from what the server says. Each unit counts the attacks and casts it starts, and its snapshot carries the last one and that count in one byte (`UnitState.action`); when it changes, the client plays the clip. It is state, not an event, so a lost packet can't lose an animation, and a player who joins late doesn't replay old ones.
 - Priority: dying, then being stunned, then an attack or a cast. During an attack or a cast the legs keep walking. Otherwise a hero walks or stands, breathing. A dead hero falls on its side, lies still, then sinks out of sight before it respawns. Structures stand still and leave their wreck.
-- `uv run moba-inspect` shows heroes, structures and their wrecks, props, projectiles and every map with the game's own renderer, on an orbiting camera. Heroes play every clip, with pause, frame steps, speed and team colours.
+- `uv run moba-inspect` shows heroes, structures and their wrecks, props, projectiles and every map with the game's own renderer, on an orbiting camera. Heroes and minions play every clip, with pause, frame steps, speed and team colours.
 
 ## 10. Open questions
 

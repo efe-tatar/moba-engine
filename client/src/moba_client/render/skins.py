@@ -39,6 +39,9 @@ SKIN_NAMES = (
     "face_dummy",
     "face_fish",
     "iron",
+    "plate",
+    "visor",
+    "shield",
 )
 SKIN_TILES = {name: i for i, name in enumerate(SKIN_NAMES)}
 """Skin name -> tile index in the atlas (what the shader is given)."""
@@ -72,6 +75,9 @@ def build_skins() -> Image:
         "face_dummy": _face_dummy,
         "face_fish": _face_fish,
         "iron": _iron,
+        "plate": _plate,
+        "visor": _visor,
+        "shield": _shield,
     }
     atlas = np.zeros((TILE, TILE * len(SKIN_NAMES), 4), np.uint8)
     for name, make in makers.items():
@@ -359,4 +365,42 @@ def _iron(rng: np.random.Generator) -> Image:
     img = _tint(shade)
     rust = rng.random((TILE, TILE)) < 0.07
     img[rust, :3] = (255, 170, 120)  # tints the iron towards rust
+    return img
+
+
+def _plate(rng: np.random.Generator) -> Image:
+    """Plate armour: smooth and bright, a lit top edge, a dark seam and a few rivets."""
+    shade = _noise(rng, 0.025)
+    shade[0, :] *= 1.15
+    shade[-1, :] *= 0.75
+    shade[7, :] *= 0.85  # where two plates overlap
+    for x in (3, 12):
+        shade[3, x] *= 1.3  # rivets
+        shade[11, x] *= 1.3
+    return _tint(np.clip(shade, 0, 1.2) / 1.2 * 1.1)
+
+
+def _visor(rng: np.random.Generator) -> Image:
+    """A helmet's front: a dark eye slit, a ridge down the middle, breathing holes."""
+    img = _plate(rng)
+    slit = np.zeros((TILE, TILE), bool)
+    slit[6:8, 2:14] = True
+    _paint(img, slit, (24, 24, 32))
+    img[2:15, 7:9, :3] = (img[2:15, 7:9, :3] * 1.1).clip(0, 255).astype(np.uint8)  # the ridge
+    holes = _pixels(*((row, col) for row in (10, 12) for col in (4, 6, 9, 11)))
+    _paint(img, holes, (30, 30, 38))
+    return img
+
+
+def _shield(rng: np.random.Generator) -> Image:
+    """A shield front in the team colour: a steel rim and a pale cross."""
+    img = _tint(_noise(rng, 0.03))
+    rim = np.zeros((TILE, TILE), bool)
+    rim[[0, 1, -2, -1], :] = True
+    rim[:, [0, 1, -2, -1]] = True
+    _paint(img, rim, (176, 180, 192))
+    cross = np.zeros((TILE, TILE), bool)
+    cross[3:13, 7:9] = True
+    cross[6:8, 4:12] = True
+    _paint(img, cross, (236, 226, 196))
     return img

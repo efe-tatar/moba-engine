@@ -35,7 +35,7 @@ def run_for(sim: Simulation, seconds: float) -> None:
 
 def test_a_dummy_is_its_own_kind_of_unit() -> None:
     assert DUMMY.name == "Training Dummy"
-    assert DATA.unit_kinds[-1] == "dummy"
+    assert "dummy" in DATA.unit_kinds
     _, dummy = setup()
     assert (dummy.dummy, dummy.hero, dummy.structure) == ("dummy", None, None)
     assert dummy.health == dummy.max_health == DUMMY.health

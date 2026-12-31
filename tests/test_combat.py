@@ -3,9 +3,10 @@ import math
 from pathlib import Path
 
 import pytest
-from helpers import make_map
+from helpers import first_effect, make_map
 
 from moba_shared.commands import AttackCommand, CastCommand, MoveCommand
+from moba_shared.effects import Damage, DamageOverTime
 from moba_shared.game_data import GameData, HeroDef, load_game_data
 from moba_shared.geometry import Vec2
 from moba_shared.map_data import MapData
@@ -16,6 +17,11 @@ DATA = load_game_data(Path(__file__).parent.parent / "data")
 # Yusuf without regeneration, so damage numbers are exact.
 YUSUF = dataclasses.replace(DATA.heroes["yusuf"], health_regen=0.0)
 OPEN = make_map(*["." * 30] * 12)
+HP = YUSUF.health
+SPIT = first_effect(DATA.abilities["yusuf_fire_spit"], Damage).amount
+BURN = first_effect(DATA.abilities["yusuf_fire_spit"], DamageOverTime)
+SCORCH = first_effect(DATA.abilities["yusuf_scorch"], Damage).amount
+EMBERS = first_effect(DATA.abilities["yusuf_ember_rain"], Damage).amount
 Q, W, E, R = range(4)
 
 
@@ -55,9 +61,11 @@ def test_fire_spit_hits_and_burns() -> None:
     target = enemy(sim, 8.5)
     sim.submit(CastCommand(me.id, Q, Vec2(20.5, 5.5)))
     run_for(sim, 1.0)
-    assert target.health == pytest.approx(600 - 70 - 15 * (1.0 - 0.4), abs=3)  # burning
+    assert target.health == pytest.approx(
+        HP - SPIT - BURN.amount / BURN.duration * (1.0 - 0.4), abs=3
+    )  # burning
     run_for(sim, 4.0)
-    assert target.health == pytest.approx(600 - 70 - 45, abs=0.01)
+    assert target.health == pytest.approx(HP - SPIT - BURN.amount, abs=0.01)
     assert mana(me) == pytest.approx(400 - 40 + 5 * 5.0, abs=0.2)
 
 
@@ -85,9 +93,9 @@ def test_projectile_stops_at_the_first_enemy_and_ignores_allies() -> None:
     first, second = enemy(sim, 8.5), enemy(sim, 10.5)
     sim.submit(CastCommand(me.id, Q, Vec2(20.5, 5.5)))
     run_for(sim, 1.0)
-    assert ally.health == 600
-    assert first.health < 600
-    assert second.health == 600
+    assert ally.health == HP
+    assert first.health < HP
+    assert second.health == HP
 
 
 def test_walls_stop_projectiles() -> None:
@@ -95,7 +103,7 @@ def test_walls_stop_projectiles() -> None:
     target = sim.spawn_hero(YUSUF, team=2, pos=Vec2(9.5, 1.5))
     sim.submit(CastCommand(me.id, Q, Vec2(11.5, 1.5)))
     run_for(sim, 1.0)
-    assert target.health == 600
+    assert target.health == HP
 
 
 def test_scorch_hits_in_front_only() -> None:
@@ -104,9 +112,9 @@ def test_scorch_hits_in_front_only() -> None:
     front, behind, side = enemy(sim, 12.5), enemy(sim, 8.5), enemy(sim, 10.5, 8.0)
     sim.submit(CastCommand(me.id, W, Vec2(15.5, 5.5)))
     sim.step()
-    assert front.health == 600 - 90
-    assert behind.health == 600
-    assert side.health == 600
+    assert front.health == HP - SCORCH
+    assert behind.health == HP
+    assert side.health == HP
     assert any(e.kind is EventKind.BURST for e in sim.events)
 
 
@@ -141,9 +149,9 @@ def test_ember_rain_lands_after_a_delay() -> None:
     sim.step()
     assert any(e.kind is EventKind.WARNING for e in sim.events)
     run_for(sim, 0.9)
-    assert target.health == 600
+    assert target.health == HP
     run_for(sim, 0.2)
-    assert target.health == 600 - 200
+    assert target.health == HP - EMBERS
 
 
 # --- Basic attacks, death, respawn ----------------------------------------------------------
@@ -157,7 +165,7 @@ def test_basic_attack_chases_then_hits_at_attack_speed() -> None:
     assert me.pos.x > 2.5  # walked towards it
     run_for(sim, 6.0)
     assert me.pos.distance_to(target.pos) <= YUSUF.attack.range + target.radius + 0.01
-    hits = round((600 - target.health) / YUSUF.attack.damage)
+    hits = round((HP - target.health) / YUSUF.attack.damage)
     assert 4 <= hits <= 6
 
 
@@ -168,7 +176,7 @@ def test_moving_cancels_attacking() -> None:
     sim.step()
     sim.submit(MoveCommand(me.id, Vec2(2.5, 10.5)))
     run_for(sim, 3.0)
-    assert target.health == 600
+    assert target.health == HP
 
 
 def test_cannot_attack_allies_or_self() -> None:
@@ -177,8 +185,8 @@ def test_cannot_attack_allies_or_self() -> None:
     sim.submit(AttackCommand(me.id, ally.id))
     sim.submit(AttackCommand(me.id, me.id))
     run_for(sim, 2.0)
-    assert ally.health == 600
-    assert me.health == 600
+    assert ally.health == HP
+    assert me.health == HP
 
 
 def test_death_and_respawn() -> None:
@@ -200,7 +208,7 @@ def test_death_and_respawn() -> None:
 
     sim.respawn(target.id, Vec2(20.5, 5.5))
     assert not target.dead
-    assert target.health == 600
+    assert target.health == HP
     assert target.pos == Vec2(20.5, 5.5)
 
 

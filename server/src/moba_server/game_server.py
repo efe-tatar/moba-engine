@@ -148,6 +148,7 @@ class GameServer:
         self._handle_deaths_and_respawns()
 
         units = tuple(self._unit_state(u) for u in self.sim.units.values())
+        minion_ids = frozenset(u.id for u in self.sim.units.values() if u.minion is not None)
         projectiles = tuple(
             ProjectileState(p.id, p.owner, p.visual, p.pos) for p in self.sim.projectiles.values()
         ) + tuple(
@@ -171,7 +172,7 @@ class GameServer:
             snapshot = Snapshot(
                 self.sim.tick, client.last_order_seq, units, projectiles, events, self._me(client)
             )  # every unit for now; filtered by fog of war later
-            out.append((_encode_snapshot(snapshot), client.addr))
+            out.append((_encode_snapshot(snapshot, minion_ids), client.addr))
         if self.sim.tick % SCOREBOARD_INTERVAL == 1 and self.clients:
             board = encode(self._scoreboard())
             out += [(board, c.addr) for c in self.clients.values()]
@@ -312,7 +313,7 @@ class GameServer:
         )
 
     def _kind_index(self, u: Unit | None) -> int:
-        kind_id = (u.hero or u.structure or u.dummy) if u else None
+        kind_id = (u.hero or u.structure or u.dummy or u.minion) if u else None
         kinds = self.data.unit_kinds
         return kinds.index(kind_id) + 1 if kind_id in kinds else 0
 
@@ -323,8 +324,10 @@ class GameServer:
         unit = self.sim.units.get(unit_id)
         if unit is None:
             return "?"
-        thing = self.data.structures.get(unit.structure or "") or self.data.dummies.get(
-            unit.dummy or ""
+        thing = (
+            self.data.structures.get(unit.structure or "")
+            or self.data.dummies.get(unit.dummy or "")
+            or self.data.minions.get(unit.minion or "")
         )
         return thing.name if thing else "?"
 
@@ -374,8 +377,9 @@ class GameServer:
         return SelfState(abilities, respawn_in)
 
 
-def _encode_snapshot(snapshot: Snapshot) -> bytes:
-    """Encode, dropping the least important parts if it would not fit in one packet."""
+def _encode_snapshot(snapshot: Snapshot, minion_ids: frozenset[int] = frozenset()) -> bytes:
+    """Encode, dropping the least important parts if it would not fit in one packet: events,
+    then projectiles, then dead minions, then the newest minions."""
     for attempt in (
         snapshot,
         replace(snapshot, events=()),
@@ -385,7 +389,15 @@ def _encode_snapshot(snapshot: Snapshot) -> bytes:
             return encode(attempt)
         except ProtocolError:
             continue
-    raise ProtocolError("snapshot too large even without events and projectiles")
+    units = [u for u in snapshot.units if not (u.dead and u.id in minion_ids)]
+    while True:
+        try:
+            return encode(replace(snapshot, units=tuple(units), events=(), projectiles=()))
+        except ProtocolError:
+            newest = max((u.id for u in units if u.id in minion_ids), default=None)
+            if newest is None:
+                raise
+            units = [u for u in units if u.id != newest]
 
 
 def _clean_name(name: str) -> str:

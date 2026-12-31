@@ -107,6 +107,11 @@ class Unit:
     dummy: str | None = None
     """Dummy id for training dummies: they cannot die, and go back to `home` when left alone."""
     home: Vec2 | None = None
+    minion: str | None = None
+    """Minion id for lane soldiers: they walk `lane` and fight what they meet."""
+    lane: tuple[Vec2, ...] = ()
+    """A minion's waypoints, in the order it walks them (towards the enemy's end)."""
+    died_at: float = 0.0
     disturbed_at: float = 0.0
     """Last time it was hurt, or was still stunned, slowed, burning or being moved."""
     max_health: float = 100.0

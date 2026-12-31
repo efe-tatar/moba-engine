@@ -32,6 +32,8 @@ HEAD_HEIGHT = 1.45
 STRUCTURE_HEAD_HEIGHT = 4.1
 BAR_W, BAR_H, RES_H = 64.0, 7.0, 4.0
 STRUCTURE_BAR_W = 104.0
+MINION_HEAD_HEIGHT = 1.05
+MINION_BAR_W, MINION_BAR_H = 34.0, 4.0
 KILL_FEED_SECONDS = 8.0
 KILL_FEED_LINES = 5
 
@@ -110,6 +112,17 @@ def is_structure(u: UnitView, data: GameData) -> bool:
     return kind_id(u.kind, data) in data.structures
 
 
+def is_minion(u: UnitView, data: GameData) -> bool:
+    return kind_id(u.kind, data) in data.minions
+
+
+def head_height(u: UnitView, data: GameData) -> float:
+    """How far above a unit's feet its health bar sits."""
+    if is_structure(u, data):
+        return STRUCTURE_HEAD_HEIGHT
+    return MINION_HEAD_HEIGHT if is_minion(u, data) else HEAD_HEIGHT
+
+
 def kind_name(u_kind: int, data: GameData) -> str:
     kid = kind_id(u_kind, data)
     if kid in data.heroes:
@@ -118,6 +131,8 @@ def kind_name(u_kind: int, data: GameData) -> str:
         return data.structures[kid].name
     if kid in data.dummies:
         return data.dummies[kid].name
+    if kid in data.minions:
+        return data.minions[kid].name
     return "?"
 
 
@@ -252,10 +267,12 @@ def unit_bars(p: Painter, hud: HudInput, my_unit: UnitView | None) -> None:
     for u in hud.units:
         if u.dead:
             continue
-        structure = is_structure(u, data)
-        head = STRUCTURE_HEAD_HEIGHT if structure else HEAD_HEIGHT
-        bar_w = (STRUCTURE_BAR_W if structure else BAR_W) * size
-        bar_h, res_h = BAR_H * size, RES_H * size
+        minion = is_minion(u, data)
+        bar_w = (
+            STRUCTURE_BAR_W if is_structure(u, data) else MINION_BAR_W if minion else BAR_W
+        ) * size
+        bar_h, res_h = (MINION_BAR_H if minion else BAR_H) * size, RES_H * size
+        head = head_height(u, data)
         screen = hud.camera.to_screen(u.pos, hud.height_of(u) + head, w, h)
         if screen is None:
             continue
@@ -276,6 +293,8 @@ def unit_bars(p: Painter, hud: HudInput, my_unit: UnitView | None) -> None:
         if u.shield > 0:
             p.rect(x + health_w, y, bar_w * u.shield / top, bar_h, SHIELD)
         p.rect(x, y, health_w, max(1.0, bar_h * 0.25), (1, 1, 1, 0.18))
+        if minion:
+            continue  # a small bar, nothing more: there are a lot of them
         _ticks(p, x, y, bar_w, bar_h, top)
         for i, r in enumerate(u.resources):
             res_color = hex_color(data.resources[data.resource_ids[r.resource]].color)
@@ -318,7 +337,7 @@ def floating_numbers(p: Painter, hud: HudInput) -> None:
         if u is None:
             continue
         age = (hud.now - n.born) / NUMBER_TIME
-        head = STRUCTURE_HEAD_HEIGHT if is_structure(u, hud.data) else HEAD_HEIGHT
+        head = head_height(u, hud.data)
         screen = hud.camera.to_screen(u.pos, hud.height_of(u) + head, hud.width, hud.height)
         if screen is None:
             continue

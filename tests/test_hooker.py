@@ -4,9 +4,10 @@ import dataclasses
 from pathlib import Path
 
 import pytest
-from helpers import make_map
+from helpers import first_effect, make_map
 
 from moba_shared.commands import AttackCommand, CastCommand, MoveCommand
+from moba_shared.effects import Damage
 from moba_shared.game_data import load_game_data
 from moba_shared.geometry import Vec2
 from moba_shared.simulation import Simulation
@@ -17,6 +18,11 @@ HOOKER = dataclasses.replace(DATA.heroes["hooker"], health_regen=0.0)
 DUMMY = dataclasses.replace(DATA.heroes["yusuf"], health_regen=0.0)
 OPEN = make_map(*["." * 30] * 12)
 HOOK, OVERDRIVE, PUNCH, SHOCKWAVE = range(4)
+HP = DUMMY.health
+HOOKED = first_effect(DATA.abilities["hooker_hook"], Damage).amount
+JAB = HOOKER.attack.damage
+PUNCHED = first_effect(DATA.abilities["hooker_power_punch"], Damage).amount
+SLAM = first_effect(DATA.abilities["hooker_shockwave"], Damage).amount
 
 
 def setup() -> tuple[Simulation, Unit, Unit]:
@@ -35,7 +41,7 @@ def test_hook_pulls_the_enemy_next_to_hooker() -> None:
     sim, hooker, target = setup()
     sim.submit(CastCommand(hooker.id, HOOK, target.pos))
     run_for(sim, 1.5)
-    assert target.health == 600 - 80
+    assert target.health == HP - HOOKED
     gap = hooker.pos.distance_to(target.pos) - hooker.radius - target.radius
     assert gap == pytest.approx(0.15, abs=0.05)
 
@@ -48,7 +54,7 @@ def test_hook_drags_across_water_onto_hookers_deck() -> None:
     target = sim.spawn_hero(DUMMY, team=2, pos=Vec2(13.5, 2.5))
     sim.submit(CastCommand(hooker.id, HOOK, target.pos))
     run_for(sim, 1.5)
-    assert target.health == 600 - 80
+    assert target.health == HP - HOOKED
     assert target.pos.x < 6  # on Hooker's deck, not left in the water
     assert sim.map.grid.circle_clear(target.pos, target.radius)
 
@@ -60,7 +66,7 @@ def test_a_pull_that_ends_over_water_lands_on_the_nearest_floor() -> None:
     target = sim.spawn_hero(DUMMY, team=2, pos=Vec2(11.5, 1.5))
     sim.submit(CastCommand(hooker.id, HOOK, target.pos))
     run_for(sim, 1.5)
-    assert target.health == 600 - 80
+    assert target.health == HP - HOOKED
     assert sim.map.grid.cell_of(target.pos) == (2, 1)
     assert sim.map.grid.circle_clear(target.pos, target.radius)
 
@@ -85,7 +91,7 @@ def test_hook_misses_when_aimed_elsewhere() -> None:
     sim, hooker, target = setup()
     sim.submit(CastCommand(hooker.id, HOOK, Vec2(3.5, 11.5)))
     run_for(sim, 1.5)
-    assert target.health == 600
+    assert target.health == HP
     assert target.pos == Vec2(10.5, 5.5)
 
 
@@ -115,11 +121,11 @@ def test_power_punch_empowers_one_attack() -> None:
     sim.submit(CastCommand(hooker.id, PUNCH, hooker.pos))
     sim.submit(AttackCommand(hooker.id, target.id))
     run_for(sim, 0.4)
-    assert target.health == 600 - 62 - 60
+    assert target.health == HP - JAB - PUNCHED
     assert target.stunned(sim.time)
     assert hooker.empowered is None  # used up
     run_for(sim, 1.2)
-    assert target.health == 600 - 62 - 60 - 62  # the next punch is a normal one
+    assert target.health == HP - JAB - PUNCHED - JAB  # the next punch is a normal one
 
 
 def test_power_punch_expires() -> None:
@@ -148,9 +154,9 @@ def test_shockwave_hits_and_slows_enemies_around() -> None:
     target.pos = Vec2(5.5, 6.5)
     sim.submit(CastCommand(hooker.id, SHOCKWAVE, hooker.pos))
     sim.step()
-    assert target.health == 600 - 150
+    assert target.health == HP - SLAM
     assert target.current_speed() == pytest.approx(DUMMY.move_speed * 0.6)
-    assert far.health == 600
+    assert far.health == HP
     assert hooker.current_speed() == HOOKER.move_speed  # not slowed by its own shockwave
 
 
