@@ -9,7 +9,13 @@ import math
 import random
 from dataclasses import dataclass, replace
 
-from moba_shared.commands import AttackCommand, CastCommand, MoveCommand, StopCommand
+from moba_shared.commands import (
+    AttackCommand,
+    AttackMoveCommand,
+    CastCommand,
+    MoveCommand,
+    StopCommand,
+)
 from moba_shared.constants import PROTOCOL_VERSION, TICK_RATE
 from moba_shared.effects import Visual
 from moba_shared.game_data import GameData
@@ -23,6 +29,7 @@ from moba_shared.protocol import (
     UNIT_SLOWED,
     UNIT_STUNNED,
     AbilityState,
+    AttackMoveOrder,
     AttackOrder,
     CastOrder,
     ClientInput,
@@ -91,6 +98,10 @@ class Client:
     assists: int = 0
     respawn_at: float | None = None
     """Simulation time of the hero's respawn, while it is dead."""
+    ping: int = 0
+    """The `ping` stamp of the newest input, echoed in snapshots for the client's ping."""
+    ping_at: float = 0.0
+    """When that input arrived."""
 
 
 class GameServer:
@@ -187,6 +198,8 @@ class GameServer:
                 events,
                 self._me(client),
                 powerups,
+                client.ping,
+                max(0, round((now - client.ping_at) * 1000)) if client.ping else 0,
             )  # fmt: skip  (every unit for now; filtered by fog of war later)
             out.append((_encode_snapshot(snapshot, minion_ids), client.addr))
         if self.sim.tick % SCOREBOARD_INTERVAL == 1 and self.clients:
@@ -209,6 +222,8 @@ class GameServer:
             case ConnectRequest():
                 return [(encode(self._connect(msg, addr, client, now)), addr)]
             case ClientInput() if client is not None:
+                if msg.ping:
+                    client.ping, client.ping_at = msg.ping, now
                 self._apply_input(client, msg)
             case Disconnect() if client is not None:
                 self._remove(client, "left")
@@ -265,6 +280,8 @@ class GameServer:
                     self.sim.submit(AttackCommand(unit_id, target_id))
                 case CastOrder(slot=slot, target=target):
                     self.sim.submit(CastCommand(unit_id, slot, target))
+                case AttackMoveOrder(target=target):
+                    self.sim.submit(AttackMoveCommand(unit_id, target))
 
     # --- rules ----------------------------------------------------------------------------
 

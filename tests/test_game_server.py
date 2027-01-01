@@ -8,6 +8,7 @@ from moba_shared.game_data import load_game_data
 from moba_shared.geometry import Vec2
 from moba_shared.map_data import load_map, map_file
 from moba_shared.protocol import (
+    AttackMoveOrder,
     CastOrder,
     ClientInput,
     ConnectAccept,
@@ -231,3 +232,25 @@ def test_scoreboards_are_sent_a_few_times_per_second(server: GameServer) -> None
     ]
     assert 2 <= len(boards) <= 4
     assert boards[-1].players[0].name == "Alice"
+
+
+def test_snapshots_echo_the_ping_with_the_time_it_was_held(server: GameServer) -> None:
+    connect(server, ALICE)
+    (first,) = snapshots_for(server, ALICE, now=0.0)
+    assert first.ping_echo == 0  # nothing to echo yet
+    send(server, ALICE, ClientInput(0, 1, (), ping=4242), now=1.0)
+    (snapshot,) = snapshots_for(server, ALICE, now=1.025)
+    assert snapshot.ping_echo == 4242
+    assert snapshot.ping_held_ms == 25
+
+
+def test_attack_move_order_reaches_the_hero(server: GameServer) -> None:
+    accept = connect(server, ALICE)
+    hero = server.sim.units[accept.unit_id]
+    goal = hero.pos + Vec2(3, 0)
+    send(server, ALICE, ClientInput(0, 1, (AttackMoveOrder(goal),)))
+    server.step(0.0)
+    assert hero.attack_move == goal
+    for _ in range(60):
+        server.step(0.0)
+    assert hero.pos.distance_to(goal) < 0.01

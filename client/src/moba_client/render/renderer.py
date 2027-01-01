@@ -28,6 +28,8 @@ from moba_client.render.hero_model import (
 )
 from moba_client.render.postfx import PostFX
 from moba_client.render.props import Light, Props, build_props
+from moba_client.render.rig import Rig, front_point, highest_point, pose_rig, rig_for
+from moba_client.render.rig_animation import RigAnimator, idle
 from moba_client.render.shadows import ShadowMap
 from moba_client.render.skins import TEXELS_PER_UNIT, build_skins, tile_index
 from moba_client.render.textures import build_atlas
@@ -188,9 +190,12 @@ class Renderer:
     _void = VOID_COLOR
     """The mist and far colours of the current map (sky or sea)."""
 
+    use_rigs = True
+    """False: heroes with a rig show their old box model instead (the inspector)."""
+
     def __init__(self, ctx: moderngl.Context) -> None:
         self.ctx = ctx
-        self.walk, self.animator = WalkAnimator(), UnitAnimator()
+        self.walk, self.animator, self.rig_animator = WalkAnimator(), UnitAnimator(), RigAnimator()
         self.unit_kinds: tuple[str, ...] = ()
         """GameData.unit_kinds, to turn UnitView.kind indexes into model names."""
         self.structure_kinds: frozenset[str] = frozenset()
@@ -203,6 +208,9 @@ class Renderer:
         """Power-ups that are up, with their colour: set by the game every frame."""
         """Unit id -> 0..1: how white it is drawn (just took a hit)."""
         self.frames: dict[int, Frame] = {}
+        # Units drawn with these parts and matrices instead of their own model (the
+        # inspector's jointed rigs).
+        self.posed: dict[int, tuple[tuple[Part, ...], list[glm.mat4]]] = {}
         """Unit id -> an animation frame drawn instead of its walk (render/animation.py)."""
         self._time = 0.0
         self._heights: dict[int, float] = {}
@@ -556,18 +564,26 @@ class Renderer:
 
     def _draw_portrait(self, handle: int, kind: str | None, team: int) -> None:
         _, fbo = self._portraits[handle]
-        parts = model_for(kind)
-        top = max(p.center[1] + p.size[1] / 2 for p in parts)
-        front = max(p.center[0] + p.size[0] / 2 for p in parts)
-        turn = 0.55 + 0.12 * math.sin(self._time * 0.7)
+        rig = rig_for(kind)
         breathe = 0.015 * math.sin(self._time * 2.1)
+        base = PORTRAIT_SPOT + glm.vec3(0.0, breathe, 0.0)
+        if rig is not None:
+            parts = rig.parts
+            top, front = highest_point(rig), front_point(rig)
+            matrices = pose_rig(rig, idle(rig, self._time), base.x, base.z, 0.0, base.y)
+        else:
+            parts = model_for(kind)
+            top = max(p.center[1] + p.size[1] / 2 for p in parts)
+            front = max(p.center[0] + p.size[0] / 2 for p in parts)
+            matrices = pose(parts, base.x, base.z, 0.0, 0.0, base.y)
+        turn = 0.55 + 0.12 * math.sin(self._time * 0.7)
         look_at = PORTRAIT_SPOT + glm.vec3(front * 0.35, top * 0.62, 0.0)
         distance = top * 2.1 + front * 0.6
         eye = look_at + glm.vec3(math.cos(turn), 0.32, math.sin(turn)) * distance
         view_proj = glm.perspective(math.radians(30), 1.0, 0.05, 50.0) * glm.lookAt(
             eye, look_at, glm.vec3(0.0, 1.0, 0.0)
         )
-        data = self._model_instances(parts, team, breathe)
+        data = self._model_instances(parts, matrices, team)
         self._instances.write(data)
         ctx = self.ctx
         fbo.use()
@@ -587,11 +603,12 @@ class Renderer:
         self._unit_vao.render(instances=len(parts))
         self._instance_count = 0  # the world's instances were overwritten
 
-    def _model_instances(self, parts: tuple[Part, ...], team: int, lift: float) -> bytes:
+    def _model_instances(
+        self, parts: tuple[Part, ...], matrices: list[glm.mat4], team: int
+    ) -> bytes:
         data = bytearray()
-        base = PORTRAIT_SPOT + glm.vec3(0.0, lift, 0.0)
         color = team_color(team)
-        for part, matrix in zip(parts, pose(parts, base.x, base.z, 0.0, 0.0, base.y), strict=True):
+        for part, matrix in zip(parts, matrices, strict=True):
             data += matrix.to_bytes()
             data += struct.pack("4f", *part_color(part, color), part_emissive(part))
             data += _skins(part)
@@ -607,6 +624,7 @@ class Renderer:
         present = {u.id for u in units}
         self.walk.forget_except(present)
         self.animator.forget_except(present)
+        self.rig_animator.forget_except(present)
         data = bytearray()
         rims = bytearray()
         count = rim_count = 0
@@ -651,6 +669,8 @@ class Renderer:
         Structures stand still (or lie in ruins); heroes play what the animator picks, unless
         `frames` says otherwise (the inspector).
         """
+        if u.id in self.posed:
+            return self.posed[u.id]
         kind = self._kind(u)
         y = self.unit_height(u.id, u.pos)
         x, z = u.pos.x, u.pos.y
@@ -659,6 +679,9 @@ class Renderer:
                 return None
             parts = WRECKS[kind or ""] if u.dead else model_for(kind)
             return parts, pose(parts, x, z, 0.0, 0.0, y)
+        rig = rig_for(kind) if self.use_rigs else None
+        if rig is not None:
+            return self._rig_pose(u, rig, y, dt)
         parts = model_for(kind)
         swing = self.walk.update(u.id, x, z, dt)
         frame = self.frames.get(u.id)
@@ -668,6 +691,16 @@ class Renderer:
         if frame is None:
             return None
         return parts, pose_frame(parts, x, z, u.facing, frame, y)
+
+    def _rig_pose(
+        self, u: UnitView, rig: Rig, y: float, dt: float
+    ) -> tuple[tuple[Part, ...], list[glm.mat4]] | None:
+        state = AnimState(u.dead, bool(u.flags & UNIT_STUNNED), u.action)
+        x, z = u.pos.x, u.pos.y
+        rig_pose = self.rig_animator.pose(u.id, rig, state, (x, z), dt, self._time)
+        if rig_pose is None:
+            return None  # fallen, and gone
+        return rig.parts, pose_rig(rig, rig_pose, x, z, u.facing, y)
 
     def _rim(self, u: UnitView) -> bytes | None:
         """Outline of a unit: only the one under the cursor has one."""

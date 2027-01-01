@@ -520,6 +520,7 @@ def kill(sim: "Simulation", unit: Unit, killer: int) -> None:
     unit.path.clear()
     unit.move_goal = None
     unit.attack_target = None
+    unit.attack_move = None
     unit.windup_until = None
     unit.dash_to = None
     unit.forced = False

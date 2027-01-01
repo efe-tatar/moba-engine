@@ -32,4 +32,12 @@ class CastCommand:
     """Cursor position; each ability decides how to use it (direction, point...)."""
 
 
-type Command = MoveCommand | StopCommand | AttackCommand | CastCommand
+@dataclass(frozen=True, slots=True)
+class AttackMoveCommand:
+    """Walk to a point; on the way, fight the nearest enemy that comes in reach, then go on."""
+
+    unit_id: int
+    target: Vec2
+
+
+type Command = MoveCommand | StopCommand | AttackCommand | CastCommand | AttackMoveCommand

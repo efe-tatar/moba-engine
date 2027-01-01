@@ -16,6 +16,8 @@ class Action(Enum):
     ABILITY_3 = auto()
     ABILITY_4 = auto()
     STOP = auto()
+    ATTACK_MOVE = auto()
+    """Then left-click: walk there, fighting the enemies met on the way."""
     CAMERA_LOCK = auto()
     CAMERA_CENTER = auto()
     """Hold to keep the camera on your hero."""
@@ -34,6 +36,7 @@ DEFAULT_BINDINGS: dict[Action, int] = {
     Action.ABILITY_3: glfw.KEY_E,
     Action.ABILITY_4: glfw.KEY_R,
     Action.STOP: glfw.KEY_S,
+    Action.ATTACK_MOVE: glfw.KEY_A,
     Action.CAMERA_LOCK: glfw.KEY_Y,
     Action.CAMERA_CENTER: glfw.KEY_SPACE,
     Action.SCOREBOARD: glfw.KEY_TAB,

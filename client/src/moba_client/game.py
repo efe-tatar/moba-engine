@@ -24,7 +24,7 @@ from moba_shared.data_reader import DataError
 from moba_shared.game_data import GameData
 from moba_shared.geometry import Vec2
 from moba_shared.map_data import MapData, MapError, load_map, map_file
-from moba_shared.protocol import AttackOrder, CastOrder, MoveOrder, StopOrder
+from moba_shared.protocol import AttackMoveOrder, AttackOrder, CastOrder, MoveOrder, StopOrder
 
 if TYPE_CHECKING:  # this name only exists in glfw's type stubs
     from glfw import _GLFWwindowPointerT as Window  # pyright: ignore[reportPrivateUsage]
@@ -37,6 +37,8 @@ PAN_SPEED = 0.9
 REPEAT_MOVE_INTERVAL = 0.12
 """How often a held right mouse button re-sends the move target."""
 CLICK_MARKER_TIME = 0.5
+MOVE_MARKER = (0.55, 1.0, 0.45)
+ATTACK_MOVE_MARKER = (1.0, 0.35, 0.25)
 TITLE_INTERVAL = 0.5
 PICK_HEIGHT = 0.55
 """Height of a unit's centre, for clicking on it."""
@@ -90,7 +92,10 @@ class GameClient:
         self._centered_once = False
         self._menu_map = _menu_map(data_dir)
         self._menu_time = 0.0
-        self._click: tuple[Vec2, float] | None = None
+        self._click: tuple[Vec2, float, tuple[float, float, float]] | None = None
+        """Where the last move order went, when, and the marker's colour."""
+        self._attack_move_armed = False
+        """The attack-move key was pressed: the next left-click gives the order."""
         self._right_drag_moves = False
         self._last_move_sent = 0.0
         self._last_title = 0.0
@@ -197,6 +202,7 @@ class GameClient:
         self.paused = False
         self._centered_once = False
         self._click = None
+        self._attack_move_armed = False
         self.camera = Camera()
         self.camera_locked = False
         self.feedback = Feedback()
@@ -260,11 +266,13 @@ class GameClient:
         if me is not None and not me.dead:
             decals.append(Decal(me.pos.x, me.pos.y, 0.6, team_color(me.team), 1.0, 0.22))
         if self._click is not None:
-            pos, at = self._click
+            pos, at, color = self._click
             age = (now - at) / CLICK_MARKER_TIME
             if age < 1.0:
                 radius = 0.45 - 0.25 * age
-                decals.append(Decal(pos.x, pos.y, radius, (0.55, 1.0, 0.45), 1.0 - age, 0.3))
+                decals.append(Decal(pos.x, pos.y, radius, color, 1.0 - age, 0.3))
+        if self._attack_move_armed and not self.paused:
+            decals += hud.attack_move_decals(me, self._cursor_ground_point(), conn.data)
         decals += hud.turret_ranges(self._units, me, conn.data)
         decals += hud.status_decals(self._units)
         decals += hud.event_decals(snapshots.events())
@@ -308,6 +316,8 @@ class GameClient:
             portrait=self.renderer.portrait,
             feedback=self.feedback,
             now=time.perf_counter(),
+            ping_ms=session.ping_ms,
+            silent_for=time.monotonic() - session.last_heard,
         )
         rects = hud.build_hud(state, self.atlas)
         if self.paused:
@@ -346,6 +356,7 @@ class GameClient:
     # --- orders ---------------------------------------------------------------------------
 
     def _right_click(self, now: float) -> None:
+        self._attack_move_armed = False
         enemy = self._enemy_under_cursor()
         if enemy is not None:
             self._right_drag_moves = False
@@ -362,7 +373,22 @@ class GameClient:
         self._last_move_sent = now
         if self._click is None or self._click[0].distance_to(target) > 0.05:
             self._live.order(MoveOrder(target))
-        self._click = (target, now)
+        self._click = (target, now, MOVE_MARKER)
+
+    def _attack_move_click(self, now: float) -> None:
+        """The left-click after the attack-move key: on an enemy, attack it; else walk to the
+        point and fight on the way."""
+        self._attack_move_armed = False
+        self._right_drag_moves = False
+        enemy = self._enemy_under_cursor()
+        if enemy is not None:
+            self._live.order(AttackOrder(enemy.id))
+            self._click = None
+            return
+        target = self._cursor_ground_point()
+        if target is not None:
+            self._live.order(AttackMoveOrder(target))
+            self._click = (target, now, ATTACK_MOVE_MARKER)
 
     def _cast(self, slot: int) -> None:
         target = self._cursor_ground_point()
@@ -440,7 +466,9 @@ class GameClient:
             if action in (glfw.PRESS, glfw.REPEAT):
                 self._menu_key(key, mods)
         elif action == glfw.PRESS:
-            if key == self.bindings[Action.QUIT]:
+            if key == self.bindings[Action.QUIT] and self._attack_move_armed:
+                self._attack_move_armed = False  # Esc first cancels a pending attack-move
+            elif key == self.bindings[Action.QUIT]:
                 self.paused = not self.paused
             elif not self.paused:
                 self._game_key(key)
@@ -458,11 +486,15 @@ class GameClient:
     def _game_key(self, key: int) -> None:
         for slot, ability_action in enumerate(ABILITY_ACTIONS):
             if key == self.bindings[ability_action]:
+                self._attack_move_armed = False
                 self._cast(slot)
                 return
         if key == self.bindings[Action.CAMERA_LOCK]:
             self.camera_locked = not self.camera_locked
+        elif key == self.bindings[Action.ATTACK_MOVE]:
+            self._attack_move_armed = True
         elif key == self.bindings[Action.STOP]:
+            self._attack_move_armed = False
             self._live.order(StopOrder())
             self._click = None
 
@@ -486,6 +518,8 @@ class GameClient:
                 self._pause_choice(menu.pause_click(mx, my, w, h))
         elif button == glfw.MOUSE_BUTTON_RIGHT:
             self._right_click(time.perf_counter())
+        elif button == glfw.MOUSE_BUTTON_LEFT and self._attack_move_armed:
+            self._attack_move_click(time.perf_counter())
 
     def _pause_choice(self, choice: menu.PauseChoice | None) -> None:
         match choice:

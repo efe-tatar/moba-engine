@@ -28,13 +28,15 @@ host the Training map: `uv run moba-server --map training`.
 | Input | Action |
 |---|---|
 | Right-click | Move, or attack an enemy |
+| A, then left-click | Attack-move: walk there, fighting enemies on the way |
 | Q W E R | Abilities, aimed at the cursor |
 | Y | Lock the camera on your hero |
 | Tab | Scoreboard |
 | Esc | Menu |
 | F11 | Full screen |
 
-Keys go by their position on the keyboard, so on AZERTY the abilities are A Z E R.
+Keys go by their position on the keyboard, so on AZERTY the abilities are A Z E R and
+attack-move is Q.
 
 ## Development
 

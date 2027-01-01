@@ -28,6 +28,7 @@ from moba_client.render.hero_model import (
 )
 from moba_client.render.hero_model import walk_frame as walk_swing
 from moba_shared.game_data import load_game_data
+from moba_shared.geometry import Vec2
 from moba_shared.protocol import pack_action, unpack_action
 from moba_shared.units import Action
 
@@ -40,6 +41,8 @@ def test_every_hero_structure_dummy_prop_projectile_and_map_is_listed() -> None:
     categories = {s.category for s in subjects}
     assert categories == {
         "Heroes",
+        "Rigs",
+        "Old models",
         "Structures",
         "Dummies",
         "Minions",
@@ -50,7 +53,8 @@ def test_every_hero_structure_dummy_prop_projectile_and_map_is_listed() -> None:
     names = {s.name for s in subjects}
     assert {"Yusuf", "Hooker", "Zalim Büşra", "Turret", "Turret (wreck)"} <= names
     assert {"Training Dummy", "Sky Bridge", "Shipyard", "Ruins", "Training", "Mast"} <= names
-    assert all(s.animated == (s.category in ("Heroes", "Dummies", "Minions")) for s in subjects)
+    animated = ("Heroes", "Rigs", "Old models", "Dummies", "Minions")
+    assert all(s.animated == (s.category in animated) for s in subjects)
     assert "Knight" in names
 
 
@@ -60,6 +64,10 @@ def test_browsing_wraps_around_and_jumps_between_categories() -> None:
     assert model.subject.category == "Maps"  # the last subject
     model.step_category(1)
     assert model.subject.category == "Heroes" and model.index == 0
+    model.step_category(1)
+    assert model.subject.category == "Rigs"
+    model.step_category(1)
+    assert model.subject.category == "Old models"
     model.step_category(1)
     assert model.subject.category == "Structures"
     assert model.find("shipyard") and model.subject.name == "Shipyard"
@@ -190,3 +198,24 @@ def test_actions_pack_into_one_byte_and_wrap() -> None:
     assert unpack_action(pack_action(Action.CAST, 3)) == (Action.CAST, 3)
     assert unpack_action(pack_action(Action.ATTACK, 64 + 2)) == (Action.ATTACK, 2)
     assert 0 <= pack_action(Action.CAST, 10_000) <= 0xFF
+
+
+def test_rigs_play_their_own_clips() -> None:
+    model = InspectorModel(build_subjects(DATA, DATA_DIR))
+    assert model.find("yusuf") and model.subject.rig is not None
+    names = [c.name for c in model.clips]
+    assert names == ["rest", "idle", "walk", "attack", "cast", "stunned", "death", "bend"]
+    model.pick_clip(2)
+    model.update(0.3)
+    posed = model.posed(Vec2(4.5, 4.5), 0.0)
+    assert posed is not None
+    parts, matrices = posed
+    assert len(parts) == len(matrices) == len(model.subject.rig.boxes)
+    assert model.frame() is None  # rigs are not played with the box models' frames
+
+
+def test_old_box_models_are_kept() -> None:
+    model = InspectorModel(build_subjects(DATA, DATA_DIR))
+    old = [s for s in model.subjects if s.category == "Old models"]
+    assert {s.kind for s in old} == set(DATA.hero_ids)
+    assert all(s.rig is None and s.old for s in old)

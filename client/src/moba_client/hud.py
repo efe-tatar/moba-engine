@@ -16,6 +16,7 @@ from moba_client.render.renderer import RGBA, TEAM_COLORS, Decal, Rect, team_col
 from moba_client.render.ui_atlas import UiAtlas
 from moba_shared.effects import Visual
 from moba_shared.game_data import GameData
+from moba_shared.geometry import Vec2
 from moba_shared.protocol import (
     UNIT_EMPOWERED,
     UNIT_HASTED,
@@ -26,6 +27,7 @@ from moba_shared.protocol import (
     Scoreboard,
     SelfState,
 )
+from moba_shared.simulation import ATTACK_MOVE_REACH
 from moba_shared.units import EventKind
 
 HEAD_HEIGHT = 1.45
@@ -57,6 +59,14 @@ SHIELD: RGBA = (0.90, 0.92, 0.96, 1.0)
 DAMAGE_NUMBER: RGBA = (1.0, 0.95, 0.85, 1.0)
 HURT_NUMBER: RGBA = (1.0, 0.38, 0.32, 1.0)
 HEAL_NUMBER: RGBA = (0.45, 1.0, 0.45, 1.0)
+PING_GOOD: RGBA = (0.45, 0.90, 0.40, 1.0)
+PING_FAIR: RGBA = (1.0, 0.80, 0.30, 1.0)
+PING_BAD: RGBA = (1.0, 0.35, 0.30, 1.0)
+PING_FAIR_MS = 60
+PING_BAD_MS = 120
+SILENCE_WARNING = 1.0
+"""Seconds without a word from the server before the HUD says so."""
+ATTACK_MOVE_COLOR = (1.0, 0.35, 0.25)
 BIG_HIT = 150
 """Hits this big get bigger numbers."""
 WARNING_COLOR = (1.0, 0.22, 0.12)
@@ -231,6 +241,10 @@ class HudInput:
     """Clock the feedback was updated with."""
     names: dict[int, str] = field(default_factory=dict[int, str])
     """Unit id -> player name (filled in by build_hud from the scoreboard)."""
+    ping_ms: float | None = None
+    """Round trip to the server, None until measured."""
+    silent_for: float = 0.0
+    """Seconds since the server was last heard from."""
 
 
 def build_hud(hud: HudInput, atlas: UiAtlas) -> list[Rect]:
@@ -245,6 +259,7 @@ def build_hud(hud: HudInput, atlas: UiAtlas) -> list[Rect]:
         death_overlay(p, hud)
     top_bar(p, hud, players)
     kill_feed(p, hud)
+    connection(p, hud)
     if hud.show_scoreboard:
         scoreboard(p, hud, players)
     return p.rects
@@ -581,6 +596,26 @@ def top_bar(p: Painter, hud: HudInput, players: tuple[PlayerInfo, ...]) -> None:
         p.text_center(score, x + w / 2, y + 17 * unit, big)
 
 
+def connection(p: Painter, hud: HudInput) -> None:
+    """Top left: the ping, coloured by how it feels; a warning when the server goes quiet."""
+    unit, small, _ = _scale(hud)  # the larger text size: it must read at a glance
+    if hud.silent_for >= SILENCE_WARNING:
+        text, color = f"No reply from the server for {hud.silent_for:.0f} s", PING_BAD
+    elif hud.ping_ms is None:
+        text, color = "Ping ...", DIM
+    else:
+        ms = round(hud.ping_ms)
+        color = PING_GOOD if ms < PING_FAIR_MS else PING_FAIR if ms < PING_BAD_MS else PING_BAD
+        text = f"Ping {ms} ms"
+    dot = font.GLYPH_HEIGHT * small
+    height = dot + 10 * unit
+    width = dot + 8 * unit + font.text_width(text, small) + 18 * unit
+    x, y = 12 * unit, 10 * unit
+    p.rect(x, y, width, height, PANEL)
+    p.rect(x + 8 * unit, y + 5 * unit, dot, dot, color)
+    p.text(text, x + 8 * unit + dot + 8 * unit, y + 5 * unit, small, TEXT)
+
+
 def kill_feed(p: Painter, hud: HudInput) -> None:
     """Recent kills under the score, newest at the top, fading out."""
     if hud.scoreboard is None:
@@ -764,4 +799,17 @@ def event_decals(events: list[tuple[EventState, float]]) -> list[Decal]:
         half = e.angle / 2 if e.angle < math.tau - 1e-3 else math.pi
         glow = GLOWING_EVENTS.get(e.visual, 1.0)
         decals.append(Decal(x, z, e.radius, color, 0.75 * fade, 0.1, 0.6, e.direction, half, glow))
+    return decals
+
+
+def attack_move_decals(me: UnitView | None, cursor: Vec2 | None, data: GameData) -> list[Decal]:
+    """While attack-move waits for its click: a red ring at the cursor, and around your hero
+    how close an enemy must come for it to start a fight on the way."""
+    decals: list[Decal] = []
+    if cursor is not None:
+        decals.append(Decal(cursor.x, cursor.y, 0.45, ATTACK_MOVE_COLOR, 0.9, 0.3, intensity=1.3))
+    hero = data.heroes.get(kind_id(me.kind, data) or "") if me is not None else None
+    if me is not None and not me.dead and hero is not None:
+        reach = max(ATTACK_MOVE_REACH, hero.attack.range) + hero.radius
+        decals.append(Decal(me.pos.x, me.pos.y, reach, ATTACK_MOVE_COLOR, 0.45, 0.12 / reach))
     return decals

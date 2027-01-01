@@ -24,6 +24,10 @@ CONNECT_TIMEOUT = 10.0
 SERVER_TIMEOUT = 5.0
 INPUT_INTERVAL = 1 / 30
 MAX_PENDING_ORDERS = 64
+PING_SMOOTHING = 0.1
+"""Weight of each new round-trip sample in the ping shown (the rest is the old value)."""
+MAX_PING_MS = 10_000
+"""Samples above this are taken as broken (a clock jump) and ignored."""
 
 
 class SessionState(Enum):
@@ -49,6 +53,14 @@ class ClientSession:
         self._last_heard = now
         self._last_sent = -math.inf
         self._send_now = False
+        self._now = now
+        self.ping_ms: float | None = None
+        """Smoothed round trip to the server and back, in ms (None until measured)."""
+
+    @property
+    def last_heard(self) -> float:
+        """When the server was last heard from (same clock as `now`)."""
+        return self._last_heard
 
     def order(self, order: Order) -> None:
         if self.state is not SessionState.CONNECTED:
@@ -72,6 +84,7 @@ class ClientSession:
                 self._close(f"refused: {msg.reason}")
             case Snapshot() if self.state is SessionState.CONNECTED:
                 self._last_heard = now
+                self._measure_ping(msg, now)
                 self._pending = [(s, o) for s, o in self._pending if s > msg.last_order_seq]
                 self.snapshots.add(msg)
             case Scoreboard() if self.state is SessionState.CONNECTED:
@@ -97,6 +110,7 @@ class ClientSession:
                 elif self._send_now or now - self._last_sent >= INPUT_INTERVAL:
                     self._last_sent = now
                     self._send_now = False
+                    self._now = now
                     return [encode(self._input())]
             case SessionState.CLOSED:
                 pass
@@ -112,9 +126,25 @@ class ClientSession:
         latest = self.snapshots.latest
         first_seq = self._pending[0][0] if self._pending else self._next_seq
         orders = tuple(o for _, o in self._pending)
-        return ClientInput(latest.tick if latest else 0, first_seq, orders)
+        return ClientInput(latest.tick if latest else 0, first_seq, orders, _stamp(self._now))
+
+    def _measure_ping(self, snapshot: Snapshot, now: float) -> None:
+        if not snapshot.ping_echo:
+            return
+        rtt = ((_stamp(now) - snapshot.ping_echo) & 0xFFFFFFFF) - snapshot.ping_held_ms
+        if not 0 <= rtt <= MAX_PING_MS:
+            return
+        if self.ping_ms is None:
+            self.ping_ms = float(rtt)
+        else:
+            self.ping_ms += (rtt - self.ping_ms) * PING_SMOOTHING
 
     def _close(self, reason: str) -> None:
         if self.state is not SessionState.CLOSED:
             self.state = SessionState.CLOSED
             self.close_reason = reason
+
+
+def _stamp(now: float) -> int:
+    """A clock reading as the protocol's ping stamp: ms, wrapping at 2^32, never 0."""
+    return round(now * 1000) & 0xFFFFFFFF or 1

@@ -123,6 +123,8 @@ class Unit:
 
     attack: AttackDef | None = None
     attack_target: int | None = None
+    attack_move: Vec2 | None = None
+    """Where an attack-move order is headed: it picks fights on the way (see AttackMoveCommand)."""
     attack_ready_at: float = 0.0
     windup_until: float | None = None
     repath_at: float = 0.0

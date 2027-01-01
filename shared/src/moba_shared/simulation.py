@@ -7,7 +7,14 @@ commands always give the same result. That makes it easy to test and to run on t
 import math
 
 from moba_shared import combat, minions
-from moba_shared.commands import AttackCommand, CastCommand, Command, MoveCommand, StopCommand
+from moba_shared.commands import (
+    AttackCommand,
+    AttackMoveCommand,
+    CastCommand,
+    Command,
+    MoveCommand,
+    StopCommand,
+)
 from moba_shared.constants import TICK_DT
 from moba_shared.effects import Effect, Visual
 from moba_shared.game_data import DummyDef, GameData, HeroDef, MinionDef, StructureDef
@@ -26,6 +33,11 @@ from moba_shared.units import (
     VisualEvent,
 )
 
+ATTACK_MOVE_REACH = 3.0
+"""An attack-moving unit picks a fight with an enemy this close (edge to edge), or within its
+attack range if that is longer, so melee heroes don't walk past what is next to them."""
+ATTACK_MOVE_LEASH = 2.0
+"""It gives up on that enemy, and walks on, once the enemy is this much further away."""
 EVENT_LIFETIME_TICKS = 30
 """Visual events are kept this long so every client gets them, even after packet loss."""
 
@@ -212,6 +224,8 @@ class Simulation:
             self._pick_structure_target(unit)
         elif unit.minion is not None:
             minions.think(self, unit)
+        elif unit.attack_move is not None:
+            self._attack_move(unit, unit.attack_move)
         combat.update_attack(self, unit)
         if unit.windup_until is None:
             self._move(unit)
@@ -222,22 +236,64 @@ class Simulation:
             return  # the unit may have died since the command was sent
         match command:
             case MoveCommand(target=target):
+                unit.attack_move = None
                 unit.attack_target = None
                 unit.windup_until = None
                 unit.move_goal = target
                 if unit.dash_to is None:
                     unit.path = self.path_for(unit, target)
             case StopCommand():
+                unit.attack_move = None
                 unit.path.clear()
                 unit.move_goal = None
                 unit.attack_target = None
                 unit.windup_until = None
             case AttackCommand(target_id=target_id):
                 if target_id != unit.id:
+                    unit.attack_move = None
                     unit.attack_target = target_id
                     unit.move_goal = None
             case CastCommand(slot=slot, target=target):
                 combat.cast(self, unit, slot, target)
+            case AttackMoveCommand(target=target):
+                unit.attack_move = target
+                unit.attack_target = None
+                unit.windup_until = None
+                unit.move_goal = target
+                if unit.dash_to is None:
+                    unit.path = self.path_for(unit, target)
+
+    def _attack_move(self, unit: Unit, goal: Vec2) -> None:
+        """Keep the fight it picked while the enemy stays close; else pick the nearest enemy
+        in reach; else walk on to the goal. With no fight and no path left, it has arrived."""
+        reach = ATTACK_MOVE_REACH
+        if unit.attack is not None:
+            reach = max(reach, unit.stat("attack_range", unit.attack.range))
+
+        def gap(other: Unit) -> float:
+            return unit.pos.distance_to(other.pos) - other.radius - unit.radius
+
+        target = self.living(unit.attack_target)
+        if target is not None and target.team == unit.team:
+            target = None
+        if target is not None and gap(target) > reach + ATTACK_MOVE_LEASH:
+            target = None  # it got away: let it go
+        if target is None and unit.attack_target is not None:
+            unit.attack_target = None  # its fight is over: back on the way
+            unit.windup_until = None
+            unit.move_goal = goal
+            unit.path = self.path_for(unit, goal)
+        if target is None and unit.attack is not None:
+            enemies = [
+                u for u in self.units.values()
+                if not u.dead and u.team != unit.team and gap(u) <= reach
+            ]  # fmt: skip
+            best = min(enemies, key=lambda u: (gap(u), u.id), default=None)
+            if best is not None:
+                unit.attack_target = best.id
+                return
+        if target is None and not unit.path:
+            unit.attack_move = None
 
     def _pick_up_powerups(self) -> None:
         """A living hero touching a power-up that is up takes it (the oldest hero, if two

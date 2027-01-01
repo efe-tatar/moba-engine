@@ -10,6 +10,7 @@ from moba_shared.protocol import (
     UNIT_SLOWED,
     UNIT_STUNNED,
     AbilityState,
+    AttackMoveOrder,
     AttackOrder,
     CastOrder,
     ClientInput,
@@ -42,6 +43,7 @@ MESSAGES: list[Message] = [
     ClientInput(120, 5, (MoveOrder(Vec2(1.5, 2.25)), StopOrder(), MoveOrder(Vec2(0, 0)))),
     ClientInput(3, 9, (AttackOrder(42), CastOrder(3, Vec2(7.5, 1.25)))),
     ClientInput(0, 1, ()),
+    ClientInput(7, 2, (AttackMoveOrder(Vec2(12.5, 3.75)),), ping=0xFFFFFFFF),
     Snapshot(
         99,
         4,
@@ -65,6 +67,7 @@ MESSAGES: list[Message] = [
         SelfState((AbilityState(2, 1.5, 5.0), AbilityState(0, 0.0, 8.0)), 3.25),
     ),
     Snapshot(1, 0, ()),
+    Snapshot(2, 0, (), ping_echo=123456, ping_held_ms=12),
     ServerQuery(0xDEADBEEF),
     ServerInfo(7, 123456, 5, "Efe's room", "Sky Bridge", 3, 10),
     Disconnect("quit"),
@@ -96,7 +99,9 @@ def test_malformed_packets_are_rejected(data: bytes) -> None:
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 def test_non_finite_coordinates_are_rejected(value: float) -> None:
-    data = MAGIC + bytes([MsgType.CLIENT_INPUT]) + struct.pack("<IIBBff", 0, 1, 1, 1, value, 1.0)
+    data = (
+        MAGIC + bytes([MsgType.CLIENT_INPUT]) + struct.pack("<IIIBBff", 0, 1, 0, 1, 1, value, 1.0)
+    )
     with pytest.raises(ProtocolError, match="non-finite"):
         decode(data)
 

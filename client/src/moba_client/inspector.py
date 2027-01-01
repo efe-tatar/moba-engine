@@ -15,7 +15,7 @@ game's own renderer, on an orbiting camera, and plays every animation on the mod
 import argparse
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -29,8 +29,10 @@ from moba_client.icons import load_icons
 from moba_client.interpolation import ProjectileView, UnitView
 from moba_client.render.animation import CLIPS, Clip, frame_at
 from moba_client.render.camera import FOV, Camera
-from moba_client.render.hero_model import Frame, model_for
+from moba_client.render.hero_model import Frame, Part, model_for
 from moba_client.render.renderer import PROJECTILE_LOOKS, TEAM_COLORS, Rect, Renderer
+from moba_client.render.rig import PROTOTYPES, Rig, highest_point, pose_rig, rig_for
+from moba_client.render.rig_animation import RIG_CLIPS, RigClip
 from moba_client.render.ui_atlas import UiAtlas
 from moba_shared.data_reader import DataError
 from moba_shared.effects import Visual
@@ -42,6 +44,8 @@ if TYPE_CHECKING:  # this name only exists in glfw's type stubs
     from glfw import _GLFWwindowPointerT as Window  # pyright: ignore[reportPrivateUsage]
 
 UNIT_ID = 1
+CLIP_PAUSE = 0.6
+"""Seconds a one-shot clip waits at rest before it plays again."""
 STAGE_SIZE = 7
 """Floor cells across the little island models stand on."""
 FRAME_STEP = 1 / 30
@@ -83,6 +87,10 @@ class Subject:
     """A projectile look to show."""
     animated: bool = False
     """Plays the animations (heroes; structures never move)."""
+    rig: Rig | None = None
+    """A jointed model, shown instead of `kind`'s box model and played with the rig clips."""
+    old: bool = False
+    """Shows `kind`'s old box model even if it has a rig now."""
 
 
 def stage(decor: str = ".", material: str = "c") -> MapData:
@@ -129,8 +137,22 @@ def build_subjects(data: GameData, data_dir: Path) -> list[Subject]:
             category, name, island, focus, distance, kind, True, wreck, animated=animated
         )
 
-    subjects = [unit("Heroes", data.heroes[h].name, h) for h in data.hero_ids]
+    def rigged(category: str, name: str, rig: Rig, kind: str | None = None) -> Subject:
+        top = highest_point(rig)
+        focus = glm.vec3(mid, top * 0.5, mid)
+        distance = 2.2 + top * 2.6
+        return Subject(category, name, island, focus, distance, kind, True, animated=True, rig=rig)
+
+    subjects: list[Subject] = []
+    for h in data.hero_ids:
+        rig = rig_for(h)
+        name = data.heroes[h].name
+        subjects.append(rigged("Heroes", name, rig, h) if rig else unit("Heroes", name, h))
     subjects.append(unit("Heroes", "Fallback humanoid", None))
+    subjects += [rigged("Rigs", rig.name, rig) for rig in PROTOTYPES]
+    for h in data.hero_ids:  # every hero's box model, kept to look at
+        old = unit("Heroes", data.heroes[h].name, h)
+        subjects.append(replace(old, category="Old models", old=True))
     for s in sorted(data.structures):
         name = data.structures[s].name
         subjects.append(unit("Structures", name, s))
@@ -213,8 +235,12 @@ class InspectorModel:
         return self.subjects[self.index]
 
     @property
-    def clip(self) -> Clip:
-        return CLIPS[self.clip_index]
+    def clips(self) -> tuple[Clip, ...] | tuple[RigClip, ...]:
+        return RIG_CLIPS if self.subject.rig is not None else CLIPS
+
+    @property
+    def clip(self) -> Clip | RigClip:
+        return self.clips[self.clip_index % len(self.clips)]
 
     @property
     def speed(self) -> float:
@@ -231,7 +257,7 @@ class InspectorModel:
         self.index = next(i for i, s in enumerate(self.subjects) if s.category == target)
 
     def pick_clip(self, index: int) -> None:
-        self.clip_index = index % len(CLIPS)
+        self.clip_index = index % len(self.clips)
         self.time = 0.0
 
     def step_speed(self, step: int) -> None:
@@ -246,9 +272,19 @@ class InspectorModel:
             self.time += dt * self.speed
 
     def frame(self) -> Frame | None:
-        if not self.subject.animated:
+        c = self.clip
+        if not self.subject.animated or not isinstance(c, Clip):
             return None
-        return frame_at(self.clip, model_for(self.subject.kind), self.time)
+        return frame_at(c, model_for(self.subject.kind), self.time)
+
+    def posed(self, pos: Vec2, y: float) -> tuple[tuple[Part, ...], list[glm.mat4]] | None:
+        """A rig subject's boxes and their matrices, standing at `pos`."""
+        rig, c = self.subject.rig, self.clip
+        if rig is None or not isinstance(c, RigClip):
+            return None
+        period = c.duration if c.loop else c.duration + CLIP_PAUSE
+        pose = c.play(rig, self.time % period)
+        return rig.parts, pose_rig(rig, pose, pos.x, pos.y, 0.0, y)
 
     def find(self, name: str) -> bool:
         """Show the first subject whose name or category starts with `name` (any case)."""
@@ -263,13 +299,16 @@ class InspectorModel:
         s = self.subject
         same = [x for x in self.subjects if x.category == s.category]
         lines = [f"{s.category.upper()}  {same.index(s) + 1}/{len(same)}   < {s.name} >"]
-        if s.unit:
+        if s.rig is not None:
+            lines.append(f"Rig: {len(s.rig.bones)} bones, {len(s.rig.boxes)} boxes")
+        elif s.unit:
             parts = model_for(s.kind)
             lines.append(f"Model: {s.kind or 'humanoid'}, {len(parts)} parts")
-        if s.animated:
+        if s.animated or s.rig is not None:
             state = "playing" if self.playing else "paused"
             names = "  ".join(
-                f"[{c.name}]" if i == self.clip_index else c.name for i, c in enumerate(CLIPS)
+                f"[{c.name}]" if i == self.clip_index % len(self.clips) else c.name
+                for i, c in enumerate(self.clips)
             )
             lines.append(names)
             lines.append(f"t = {self.time:5.2f} s   speed {self.speed:g}x   {state}")
@@ -331,6 +370,10 @@ class Inspector:
         units, projectiles = self._scene()
         frame = model.frame()
         self.renderer.frames = {UNIT_ID: frame} if frame is not None else {}
+        mid = Vec2(model.subject.focus.x, model.subject.focus.z)
+        posed = model.posed(mid, self.renderer.unit_height(UNIT_ID, mid))
+        self.renderer.posed = {UNIT_ID: posed} if posed is not None else {}
+        self.renderer.use_rigs = not model.subject.old
         self.renderer.draw(self.camera, units, projectiles, [], dt)
         self.renderer.draw_ui(self._overlay(w, h), w, h)
 
@@ -392,7 +435,7 @@ class Inspector:
                 model.step_category(1 if key == glfw.KEY_DOWN else -1)
             case glfw.KEY_TAB:
                 model.pick_clip(model.clip_index + (-1 if shift else 1))
-            case k if glfw.KEY_1 <= k < glfw.KEY_1 + len(CLIPS):
+            case k if glfw.KEY_1 <= k < glfw.KEY_1 + len(model.clips):
                 model.pick_clip(k - glfw.KEY_1)
             case glfw.KEY_SPACE:
                 model.playing = not model.playing

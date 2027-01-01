@@ -86,7 +86,7 @@ flowchart TB
 
 | Module | What it does |
 |---|---|
-| `constants` | Values both sides must agree on: protocol version (9), tick rate (30 Hz), default port (27015). |
+| `constants` | Values both sides must agree on: protocol version (10), tick rate (30 Hz), default port (27015). |
 | `geometry` | `Vec2` and 2D math on the ground plane. |
 | `grid` | The flat cell grid all game logic runs on: floor, wall, void, obstacle. Collision tests for circles. Height does not exist here. |
 | `data_reader` | Strict TOML reading: unknown keys and wrong types are errors that say where they are. |
@@ -94,7 +94,7 @@ flowchart TB
 | `game_data` | Loads `data/`: heroes, abilities, resources, structures, dummies, minions, power-ups. One `GameData` object. |
 | `map_data` | Loads `data/maps/`: layout, spawns, structures, lanes and minion waves, power-up spots, and the visual layers (heights, materials, decor, `void` look) that only the client reads. |
 | `units` | What lives in the simulation: `Unit` (heroes, structures, dummies, minions), projectiles, orbs, zones, statuses, `Action`, visual events. |
-| `commands` | Orders given to units (move, stop, attack, cast). |
+| `commands` | Orders given to units (move, stop, attack, cast, attack-move). |
 | `pathfinding` | A* on the grid, then smoothing into straight lines. |
 | `minions` | Minion waves and minds: spawning in rows, walking lanes, picking and dropping targets, calls for help, crowding. |
 | `combat` | The rules: casting, effects, attacks, projectiles, pulls, orbs, zones, statuses and their triggers, and the one damage pipeline. |

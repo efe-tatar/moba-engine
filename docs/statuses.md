@@ -48,9 +48,9 @@ it comes from.
 
 ```mermaid
 flowchart TB
-    O["Player orders<br/>MoveOrder, AttackOrder, CastOrder<br/>GameServer._apply_input"] --> C
-    AI["Minion and turret AI<br/>minions.think, Simulation._pick_structure_target"] --> I
-    C["Commands<br/>MoveCommand, AttackCommand, CastCommand<br/>Simulation.submit"] --> I
+    O["Player orders<br/>MoveOrder, AttackOrder, CastOrder, AttackMoveOrder<br/>GameServer._apply_input"] --> C
+    AI["Minion and turret AI, attack-move<br/>minions.think, Simulation._pick_structure_target,<br/>Simulation._attack_move"] --> I
+    C["Commands<br/>MoveCommand, AttackCommand, CastCommand, AttackMoveCommand<br/>Simulation.submit"] --> I
     I["Intents on Unit<br/>move_goal, path, attack_target"] -->|unless dead, stunned or dashing| A
     A["Actions<br/>Simulation._act: update_dash, update_attack, _move<br/>combat.cast"] --> E
     S["Other sources<br/>AbilityDef.effects, AttackDef, PowerupDef.effects,<br/>LiveZone, LiveProjectile.on_hit, Simulation.schedule"] --> E

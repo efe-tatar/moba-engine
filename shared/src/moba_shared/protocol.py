@@ -53,6 +53,7 @@ class OrderKind(IntEnum):
     STOP = 2
     ATTACK = 3
     CAST = 4
+    ATTACK_MOVE = 5
 
 
 # --- Orders: what a player asks their hero to do ---------------------------------------
@@ -80,7 +81,14 @@ class CastOrder:
     """Cursor position on the ground."""
 
 
-type Order = MoveOrder | StopOrder | AttackOrder | CastOrder
+@dataclass(frozen=True, slots=True)
+class AttackMoveOrder:
+    """Walk to a point, fighting the enemies met on the way."""
+
+    target: Vec2
+
+
+type Order = MoveOrder | StopOrder | AttackOrder | CastOrder | AttackMoveOrder
 
 
 # --- Messages -----------------------------------------------------------------------------
@@ -125,6 +133,9 @@ class ClientInput:
     """Latest snapshot tick the client received."""
     first_seq: int
     orders: tuple[Order, ...]
+    ping: int = 0
+    """The client's clock when sent, in ms (wrapping at 2^32); 0 = none. The server echoes
+    the latest one in its snapshots, so the client can measure the round trip."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +270,10 @@ class Snapshot:
     """Recent one-off visual events; repeated for a while, deduplicated by id."""
     me: SelfState = SelfState()
     powerups: tuple[PowerupState, ...] = ()
+    ping_echo: int = 0
+    """The `ping` of this client's latest input (0 = none yet)."""
+    ping_held_ms: int = 0
+    """How long the server had held that input when it sent this snapshot."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,6 +438,7 @@ def _encode(msg: Message) -> bytes:
 def _write_input(w: _Writer, msg: ClientInput) -> None:
     w.u32(msg.ack_tick)
     w.u32(msg.first_seq)
+    w.u32(msg.ping)
     w.u8(len(msg.orders))
     for order in msg.orders:
         match order:
@@ -438,6 +454,10 @@ def _write_input(w: _Writer, msg: ClientInput) -> None:
             case CastOrder(slot=slot, target=t):
                 w.u8(OrderKind.CAST)
                 w.u8(slot)
+                w.f32(t.x)
+                w.f32(t.y)
+            case AttackMoveOrder(target=t):
+                w.u8(OrderKind.ATTACK_MOVE)
                 w.f32(t.x)
                 w.f32(t.y)
 
@@ -477,6 +497,8 @@ def _pos_steps(v: float) -> int:
 def _write_snapshot(w: _Writer, msg: Snapshot) -> None:
     w.u32(msg.tick)
     w.u32(msg.last_order_seq)
+    w.u32(msg.ping_echo)
+    w.u16(min(msg.ping_held_ms, 0xFFFF))
     w.u16(len(msg.units))
     for u in msg.units:
         w.raw(
@@ -639,10 +661,11 @@ def decode(data: bytes) -> Message:
         case MsgType.CONNECT_REJECT:
             msg = ConnectReject(r.string())
         case MsgType.CLIENT_INPUT:
-            ack_tick, first_seq = r.u32(), r.u32()
-            msg = ClientInput(ack_tick, first_seq, tuple(_order(r) for _ in range(r.u8())))
+            ack_tick, first_seq, ping = r.u32(), r.u32(), r.u32()
+            orders = tuple(_order(r) for _ in range(r.u8()))
+            msg = ClientInput(ack_tick, first_seq, orders, ping)
         case MsgType.SNAPSHOT:
-            tick, last_seq = r.u32(), r.u32()
+            tick, last_seq, ping_echo, ping_held = r.u32(), r.u32(), r.u32(), r.u16()
             units = tuple(r.unit_state() for _ in range(r.u16()))
             projectiles = tuple(r.projectile_state() for _ in range(r.u16()))
             events = tuple(r.event_state() for _ in range(r.u8()))
@@ -651,7 +674,9 @@ def decode(data: bytes) -> Message:
             statuses = tuple(r.status_state() for _ in range(r.u8()))
             powerups = tuple(r.powerup_state() for _ in range(r.u8()))
             me = SelfState(abilities, respawn_in, statuses)
-            msg = Snapshot(tick, last_seq, units, projectiles, events, me, powerups)
+            msg = Snapshot(
+                tick, last_seq, units, projectiles, events, me, powerups, ping_echo, ping_held
+            )
         case MsgType.SCOREBOARD:
             tick = r.u32()
             players = tuple(r.player_info() for _ in range(r.u8()))
@@ -676,4 +701,6 @@ def _order(r: _Reader) -> Order:
         return AttackOrder(r.u32())
     if kind == OrderKind.CAST:
         return CastOrder(r.u8(), Vec2(r.f32(), r.f32()))
+    if kind == OrderKind.ATTACK_MOVE:
+        return AttackMoveOrder(Vec2(r.f32(), r.f32()))
     raise ProtocolError(f"unknown order kind {kind}")

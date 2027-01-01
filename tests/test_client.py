@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -102,11 +103,15 @@ def test_orders_are_resent_until_confirmed() -> None:
     session.order(MoveOrder(Vec2(1, 1)))
     session.order(MoveOrder(Vec2(2, 2)))
     first = decode(session.outgoing(0.2)[0])
-    assert first == ClientInput(0, 1, (MoveOrder(Vec2(1, 1)), MoveOrder(Vec2(2, 2))))
+    assert isinstance(first, ClientInput)
+    assert first.orders == (MoveOrder(Vec2(1, 1)), MoveOrder(Vec2(2, 2)))
+    assert (first.ack_tick, first.first_seq) == (0, 1)
 
     session.receive(encode(snap(5, 0.0, last_seq=1)), 0.25)  # server confirms order 1
     second = decode(session.outgoing(0.3)[0])
-    assert second == ClientInput(5, 2, (MoveOrder(Vec2(2, 2)),))
+    assert isinstance(second, ClientInput)
+    assert second.orders == (MoveOrder(Vec2(2, 2)),)
+    assert (second.ack_tick, second.first_seq) == (5, 2)
 
 
 def test_new_order_is_sent_right_away() -> None:
@@ -122,3 +127,21 @@ def test_silent_server_means_connection_lost() -> None:
     session.outgoing(6.0)
     assert session.state is SessionState.CLOSED
     assert session.close_reason == "connection lost"
+
+
+def test_ping_is_the_round_trip_minus_the_time_the_server_held_the_input() -> None:
+    session = accepted_session()
+    sent = decode(session.outgoing(1.000)[0])
+    assert isinstance(sent, ClientInput) and sent.ping == 1000
+    reply = replace(snap(1, 0.0), ping_echo=sent.ping, ping_held_ms=20)
+    session.receive(encode(reply), 1.050)  # 50 ms later, 20 of them spent on the server
+    assert session.ping_ms == pytest.approx(30)
+    reply = replace(snap(2, 0.0), ping_echo=sent.ping, ping_held_ms=40)
+    session.receive(encode(reply), 1.080)  # the same input, echoed again: still 40 ms
+    assert session.ping_ms == pytest.approx(31)  # smoothed towards it
+
+
+def test_snapshots_without_an_echo_leave_the_ping_unknown() -> None:
+    session = accepted_session()
+    session.receive(encode(snap(1, 0.0)), 0.5)
+    assert session.ping_ms is None

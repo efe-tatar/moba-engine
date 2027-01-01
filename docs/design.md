@@ -235,6 +235,7 @@ The **server is its own program**. On LAN, one friend runs it next to their own 
     applied. The server applies each number once, in order, so orders are reliable and
     ordered without a separate reliability layer.
   - Input packets also act as the heartbeat.
+  - **Ping:** each input carries the client's clock in ms. Each snapshot echoes the newest one it got, and how long the server had held it. The client's ping is the time since that stamp minus the hold, smoothed.
 - **Server to client:** a **snapshot every tick** of what that client is allowed to see. Snapshots are not resent; a newer one replaces any that were lost. *Current:* the full state every time (up to about 60 units fit in one packet). *Later:* only what changed since the last snapshot the client confirmed (`ack_tick`).
 - **Packets** stay under 1200 bytes and start with a magic value. Malformed packets, including NaN or infinite numbers, are dropped and never crash the server.
 - **Map check:** the server sends the map id and a hash of its contents. The client loads its own copy and refuses to play if the hashes differ.
@@ -252,6 +253,7 @@ The **server is its own program**. On LAN, one friend runs it next to their own 
 - **Right-click to move**, **QWER-position keys** for the 4 ability slots.
 - **Free camera**: edge scrolling, arrow keys, mouse-wheel zoom. The **Y-position key** toggles locking the camera on your hero, and **holding Space** centres it.
 - **Holding right-click** keeps updating the move target.
+- **Attack-move:** the A-position key, then left-click. On an enemy it attacks that enemy; on the ground the hero walks there and, on the way, fights the nearest enemy that comes within 3 cells (edge to edge) or its attack range if longer. It lets go of an enemy that gets 2 cells further than that, and walks on once the fight is over. A red ring at the cursor and one around the hero show the order is waiting; right-click, Esc, S or an ability key cancels it. Any move, stop or attack order ends an attack-move.
 - **Keys are bound by physical position (scancode), not by character.** The key in the Q position works the same on AZERTY, QWERTY and any other layout.
 - The HUD shows the **label for the player's layout** (`glfw.get_key_name`), for example "A Z E R" on a French keyboard.
 - Key bindings can be changed in a settings file.
@@ -265,6 +267,7 @@ The **server is its own program**. On LAN, one friend runs it next to their own 
 - **Ability icons** are 16x16 pixel art in `data/icons/<ability id>.toml` (a palette and one character per pixel). Ability files have a `description` for the tooltip.
 - **Bottom panel:** a live 3D portrait of your hero, the four abilities with the key label for your keyboard layout, a clockwise cooldown sweep with the seconds left, the cost under each slot (dimmed when you cannot pay it), and health and resource bars with numbers. Hovering an ability shows its name, cost, cooldown and description.
 - **Top:** team kills either side of the game clock (or just the clock in free-for-all), your K/D/A, and a kill feed that fades after a few seconds.
+- **Top left:** your ping, with a green, yellow (60 ms and up) or red (120 ms and up) square. After 1 s without a word from the server it says so in red; at 5 s the client gives up.
 - **Over units:** player names above health bars (green you, blue allies, red enemies). Bars have a notch every 100 health (500 on structures), and the chunk just lost stays pale for a moment, then drains. "Stunned" or "Slowed" shows under the bar.
 
 ## 9c. Readability
